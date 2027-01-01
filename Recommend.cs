@@ -102,15 +102,18 @@ public partial class Keeper {
  static string Today(){return DateTime.Now.ToString("yyyy-MM-dd");}
  public class Pool {
   public string Day;
+  public int Mask=Feeds.Classic;
   public List<Candidate> Items=new List<Candidate>();
  }
- static List<Candidate> WebChoices(HashSet<string> used){
+ static List<Candidate> WebChoices(HashSet<string> used,int selected){
+  if(selected==0)return new List<Candidate>();
   var cache=new Pool();
   try{if(File.Exists(Data("pool.json")))cache=ReadData<Pool>("pool.json");}catch(Exception ex){Log(ex.Message);}
-  cache.Items.RemoveAll(c=>c.Web==null || used.Contains(c.Web.source));
-  if(cache.Day!=Today() || cache.Items.Count<3){
+  if(cache==null || cache.Items==null)cache=new Pool();
+  cache.Items.RemoveAll(c=>c==null || c.F==null || !Feeds.Allowed(c.Web,selected) || used.Contains(c.Web.source));
+  if(cache.Day!=Today() || cache.Mask!=selected || cache.Items.Count<3){
    try{
-    var items=Sources.Fetch();
+    var items=Sources.Fetch(selected,Log);
     int added=0;
     var sw=System.Diagnostics.Stopwatch.StartNew();
     foreach(var web in items.Where(w=>!used.Contains(w.source)&&!cache.Items.Any(c=>c.Web.source==w.source)).Take(12)){
@@ -120,7 +123,7 @@ public partial class Keeper {
      if(added>=8 || sw.Elapsed.TotalSeconds>55)break;
     }
     if(added>0){
-     cache.Day=Today();cache.Items=cache.Items.Skip(Math.Max(0,cache.Items.Count-16)).ToList();
+     cache.Day=Today();cache.Mask=selected;cache.Items=cache.Items.Skip(Math.Max(0,cache.Items.Count-16)).ToList();
      SaveData("pool.json",cache);
     }
    }catch(Exception ex){Log(ex.Message);}
@@ -128,25 +131,29 @@ public partial class Keeper {
   return cache.Items;
  }
  public class Spare {public Photo Source; public string Hash;}
+ static Spare Reserve(int selected){
+  if(selected==0 || !File.Exists(Data("reserve.json")) || !File.Exists(Data("reserve.jpg")))return null;
+  try{
+   var spare=ReadData<Spare>("reserve.json");
+   if(spare!=null && Feeds.Allowed(spare.Source,selected) && FileHash(Data("reserve.jpg"))==spare.Hash)return spare;
+  }catch(Exception e){Log(e.Message);}
+  return null;
+ }
  static byte[] Full(Candidate c){
   if(c.Web==null){
    var bytes=File.ReadAllBytes(c.File);
    if(Hash(bytes)!=c.Id)throw new IOException("文件已更改");
    return bytes;
   }
-  if(File.Exists(Data("reserve.json")) && File.Exists(Data("reserve.jpg"))){
-   var spare=ReadData<Spare>("reserve.json");
-   if(spare.Source.source==c.Web.source && FileHash(Data("reserve.jpg"))==spare.Hash)return File.ReadAllBytes(Data("reserve.jpg"));
-  }
+  var spare=Reserve(c.Web.feed==0?Feeds.Classic:c.Web.feed);
+  if(spare!=null && spare.Source.source==c.Web.source)return File.ReadAllBytes(Data("reserve.jpg"));
   return Sources.Download(c.Web,false);
  }
- static void FillReserve(List<Candidate> options,HashSet<string> used){
+ static void FillReserve(List<Candidate> options,HashSet<string> used,int selected){
   try{
-   if(File.Exists(Data("reserve.json")) && File.Exists(Data("reserve.jpg"))){
-    var spare=ReadData<Spare>("reserve.json");
-    if(!used.Contains(spare.Source.source) && FileHash(Data("reserve.jpg"))==spare.Hash)return;
-   }
-   var c=options.FirstOrDefault(x=>x.Web!=null && !used.Contains(x.Web.source));
+   var spare=Reserve(selected);
+   if(spare!=null && !used.Contains(spare.Source.source))return;
+   var c=options.FirstOrDefault(x=>Feeds.Allowed(x.Web,selected) && !used.Contains(x.Web.source));
    if(c==null)return;
    var b=Sources.Download(c.Web,false);
    Write(Data("reserve.jpg"),b,true);SaveData("reserve.json",new Spare{Source=c.Web,Hash=Hash(b)});
@@ -162,16 +169,13 @@ public partial class Keeper {
   if(browse)used.UnionWith(browsed);
   var ids=new HashSet<string>(history.Select(x=>x.Hash));
   var options=Local(p).ToList();
-  if(p.Online){
-   options.AddRange(WebChoices(used));
-   if(File.Exists(Data("reserve.json")) && File.Exists(Data("reserve.jpg"))){
-    var spare=ReadData<Spare>("reserve.json");
-    if(!used.Contains(spare.Source.source) && !options.Any(x=>x.Web!=null && x.Web.source==spare.Source.source))
-     options.Add(new Candidate{Web=spare.Source,Id=spare.Hash,F=Analyze(spare.Hash,Data("reserve.jpg"),spare.Source.copyright),Title=spare.Source.copyright});
-   }
-  }
+  int selected=p.EnabledFeeds();
+  options.AddRange(WebChoices(used,selected));
+  var saved=Reserve(selected);
+  if(saved!=null && !used.Contains(saved.Source.source) && !options.Any(x=>x.Web!=null && x.Web.source==saved.Source.source))
+   options.Add(new Candidate{Web=saved.Source,Id=saved.Hash,F=Analyze(saved.Hash,Data("reserve.jpg"),saved.Source.copyright),Title=saved.Source.copyright});
   if(prepare){
-   if(p.Online)FillReserve(options,used);
+   if(selected!=0)FillReserve(options,used,selected);
    Log("已准备候选图 "+options.Count);return;
   }
   var ranker=Profile(p);
@@ -188,8 +192,8 @@ public partial class Keeper {
    }
   }
   var ordered=options.OrderByDescending(x=>x.Score).ToList();
-  if(p.Online && File.Exists(Data("reserve.json"))){
-   string available=ReadData<Spare>("reserve.json").Source.source;
+  if(saved!=null){
+   string available=saved.Source.source;
    var spare=ordered.FirstOrDefault(c=>c.Web!=null && c.Web.source==available);
    if(spare!=null && ordered.IndexOf(spare)>3){ordered.Remove(spare);ordered.Insert(3,spare);}
   }
@@ -212,7 +216,7 @@ public partial class Keeper {
    Observe();
    Locked(delegate{
     var latest=Load();
-    if(!latest.Screens.SequenceEqual(p.Screens) || latest.Online!=p.Online || latest.Folder!=p.Folder || Blocked(latest,hash))
+    if(!latest.Screens.SequenceEqual(p.Screens) || latest.EnabledFeeds()!=selected || latest.Folder!=p.Folder || Blocked(latest,hash))
       throw new IOException("桌面或图源已改变，本次保留你的选择");
     string path=Archive(bytes,c.Title,key,c.Title,c.Web==null?null:c.Web.author,c.Web==null?null:c.Web.license,reason);
     f=Analyze(hash,path,c.Title);
@@ -223,7 +227,7 @@ public partial class Keeper {
     Commit(latest);Record(hash,explore?"explore":"recommend",f);Log(reason+" "+Path.GetFileName(path));return true;
    });
    used.Add(key);
-   if(p.Online && daily)FillReserve(ordered,used);
+   if(selected!=0 && daily)FillReserve(ordered,used,selected);
    return;
   }
   throw new IOException("暂时没有可用的新图，已保留当前桌面。请检查图源或本地图库。");

@@ -12,7 +12,7 @@ if($task -and $task.Actions.Count -eq 1 -and $task.Actions[0].Execute -eq $exe -
 if(Test-Path -LiteralPath $exe){Start-Process -FilePath $exe -ArgumentList stop -WindowStyle Hidden -Wait}
 $root=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) '壁纸收藏'
 $ws=New-Object -ComObject WScript.Shell
-$links=@("$root\双击收藏当前壁纸.lnk","$root\拾景 · 壁纸偏好.lnk",
+$links=@("$root\拾景.lnk","$root\双击收藏当前壁纸.lnk","$root\拾景 · 壁纸偏好.lnk",
  (Join-Path ([Environment]::GetFolderPath('Programs')) '收藏当前壁纸.lnk'),
  (Join-Path ([Environment]::GetFolderPath('Startup')) 'WallpaperKeeper.lnk'))
 foreach($path in $links){

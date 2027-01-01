@@ -77,6 +77,7 @@ public partial class Keeper {
      Observe();break;
     default:
      var files=args.Length==0?Current():args;
+     if(!ChooseFavorites(null,false))return 0;
      var result=files.Select(f=>React(f,"like")).ToArray();
      Notify(result.Length==1?result[0]:"已收藏 "+result.Length+" 张壁纸，重复图片只保存一次",true);
      break;

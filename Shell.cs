@@ -203,7 +203,7 @@ public static class Shell {
             }
             Color muted=dark?Color.FromArgb(187,192,207):Color.FromArgb(100,107,122);
             Color error=dark?Color.FromArgb(254,162,159):Color.FromArgb(176,48,52);
-            TextRenderer.DrawText(g,ok?"拾景":"拾景 · 操作未完成",head,new Rectangle(D(66),D(16),Width-D(82),D(23)),ok?ForeColor:error,TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g,"拾景",head,new Rectangle(D(66),D(16),Width-D(82),D(23)),ok?ForeColor:error,TextFormatFlags.NoPrefix);
             TextRenderer.DrawText(g,message,body,new Rectangle(D(66),D(43),Width-D(82),Height-D(55)),muted,Flags);
             using(var pen=new Pen(dark?Color.FromArgb(72,74,83):Color.FromArgb(211,213,221)))
                 g.DrawRectangle(pen,0,0,Width-1,Height-1);

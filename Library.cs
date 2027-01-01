@@ -62,8 +62,9 @@ public partial class Keeper {
   }
   string day=DateTime.Now.ToString("yyyy-MM-dd");
   string prefix=day+"  "+Clean(title);
-  string name=prefix+ext;
-  if(File.Exists(Path.Combine(recent,name)))name=prefix+"  "+id.Substring(0,10)+ext;
+  string matched=SameFolder(FavoriteFolder(),recent)?ExistingImage(recent,b.Length,id):null;
+  string name=matched==null?prefix+ext:Path.GetFileName(matched);
+  if(matched==null && File.Exists(Path.Combine(recent,name)))name=prefix+"  "+id.Substring(0,10)+ext;
   string path=Path.Combine(recent,name);
   if(!File.Exists(path))Write(path,b,false);
   if(FileHash(path)!=id)throw new IOException("同名文件不同，已保留原文件");
@@ -104,7 +105,12 @@ public partial class Keeper {
    if(pending!=null && file==pending.Path && id!=pending.Id)throw new IOException("图片已更改，请重新选择");
    var f=Analyze(id,file,ShortName(file));
    var p=Load();
-   string msg=signal=="like"?Favorite(file):"已更新偏好";
+   string msg=signal=="like"?SaveFavorite(file,id):"已更新偏好";
+   if(signal=="like" && pending!=null && pending.Id==id && Feeds.Allowed(pending.Web,Feeds.All)){
+    var web=pending.Web;
+    SaveData(Path.Combine("credits",id+".json"),new Entry{
+     Hash=id,Key=web.source,Credit=web.copyright,License=web.license,Author=web.author});
+   }
    p.Record(id,signal=="like"?1:signal=="less"?-1:0);
    if(signal=="dislike" || signal=="less")
     p.Hidden[id]=pending!=null && pending.Id==id && pending.Web!=null?pending.Web.source:"local:"+id;
@@ -138,14 +144,22 @@ public partial class Keeper {
    string note=rated?(vote.Weight<0?"已标记少推荐":vote.Weight==1?"已喜欢":vote.Weight>=.8?"手动设置":"外部切换 · 轻微偏好，可撤销"):
     p.Hidden.ContainsKey(id)?"已标记不喜欢":pending!=null?pending.Reason:(p.LastPick==id?p.Reason:"当前壁纸 · 尚未标记");
    var item=History().LastOrDefault(x=>x.Hash==id);
-   string detail=path;
-   if(pending!=null && pending.Web!=null)
-    detail=pending.Web.license+"  "+pending.Web.author+Environment.NewLine+pending.Web.source;
-   else if(item!=null && !String.IsNullOrEmpty(item.License))
-    detail=item.License+"  "+item.Author+Environment.NewLine+item.Key;
+   string receipt=Path.Combine("credits",id+".json");
+   if((item==null || String.IsNullOrEmpty(item.License)) && File.Exists(Data(receipt))){
+    try{var saved=ReadData<Entry>(receipt);if(saved!=null && saved.Hash==id)item=saved;}
+    catch(Exception ex){Log(ex.Message);}
+   }
+   string detail=path,link="";
+   if(pending!=null && pending.Web!=null){
+    link=pending.Web.source;
+    detail=pending.Web.license+"  "+pending.Web.author+Environment.NewLine+link;
+   }else if(item!=null && !String.IsNullOrEmpty(item.License)){
+    link=item.Key;detail=item.License+"  "+item.Author+Environment.NewLine+link;
+   }
+   if(Feeds.Page(link)==0)link="";
    return new PanelModel{Path=path,Title=title,Tags=String.Join(" · ",f.Tags),Fresh=p.Fresh,
     Detail=detail,IsPreview=pending!=null,Liked=rated && vote.Weight>=1,Disliked=p.Hidden.ContainsKey(id),
-    Online=p.Online,Folder=p.Folder,Summary=summary,Reason=note,Likes=p.Votes.Count(v=>v.Value.Weight>0)};
+    FeedMask=p.EnabledFeeds(),Link=link,Folder=p.Folder,Summary=summary,Reason=note,Likes=p.Votes.Count(v=>v.Value.Weight>0)};
   });
  }
  static void Command(string action,string arg){
@@ -157,7 +171,7 @@ public partial class Keeper {
   if(action=="open"){Directory.CreateDirectory(recent);Process.Start("explorer.exe","\""+recent+"\"");return;}
   Locked(delegate{
    var p=Load();
-   if(action=="online")p.Online=Boolean.Parse(arg);
+   if(action=="feeds")p.SetFeeds(Int32.Parse(arg));
    if(action=="folder"){
     if(!String.IsNullOrEmpty(arg) && !Directory.Exists(arg))throw new IOException("无法打开指定目录");
     p.Folder=arg??"";

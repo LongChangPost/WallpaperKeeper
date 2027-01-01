@@ -17,6 +17,7 @@ public class Entry {
 }
 public class Photo {
  public string enddate, urlbase, copyright, source, license, author, preview;
+ public int feed;
  public bool wp;
 }
 
@@ -52,20 +53,6 @@ public partial class Keeper {
    if(id==ImageFormat.Bmp.Guid)return ".bmp";
    throw new InvalidDataException("无法识别壁纸格式");
   }
- }
- // Favorites are user-owned. No automatic rotation runs in this directory.
- public static string Favorite(string file){
-  var b=File.ReadAllBytes(file);
-  string ext=ImageType(b,false), hash=Hash(b);
-  foreach(var f in Directory.CreateDirectory(root).GetFiles()){
-   if(f.Length==b.Length && FileHash(f.FullName)==hash)return "已收藏过这张壁纸";
-  }
-  string name=ShortName(file);
-  if(!Regex.IsMatch(name,@"^\d{4}-\d{2}-\d{2}  .+")) name=DateTime.Now.ToString("yyyy-MM-dd  HHmmss")+"  "+hash.Substring(0,8);
-  string dest=Path.Combine(root,name+ext);
-  if(File.Exists(dest))dest=Path.Combine(root,name+"  "+hash.Substring(0,8)+ext);
-  Write(dest,b,false);
-  return "已保存到桌面的「壁纸收藏」";
  }
  static string[] Current(){
   try{

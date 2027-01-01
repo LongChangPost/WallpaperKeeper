@@ -10,9 +10,9 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 public class PanelModel {
- public string Path,Title,Tags,Summary,Folder,Reason,Detail;
- public int Fresh=30,Likes;
- public bool Online,IsPreview,Liked,Disliked;
+ public string Path,Title,Tags,Summary,Folder,Reason,Detail,Link;
+ public int Fresh=30,Likes,FeedMask;
+ public bool IsPreview,Liked,Disliked;
 }
 
 public class TastePanel:Form {
@@ -26,7 +26,7 @@ public class TastePanel:Form {
  readonly string shortcut="Ctrl + Alt + W    收藏当前桌面壁纸";
  PanelModel m;
  bool dark,focus,busy,browsing,started,hasPending;
- string note="";
+ string note="",favoritePath="";
  int fresh=30;
  DateTime loaded;
  float ratio;
@@ -42,7 +42,7 @@ public class TastePanel:Form {
     focus=File.ReadAllLines(settings).Skip(1).FirstOrDefault()=="focus";
    }
   }catch(IOException){}
-  Text="拾景 · Wallpaper Keeper";
+  Text="拾景";
   DoubleBuffered=true;AutoScaleMode=AutoScaleMode.None;
   StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.FixedSingle;
   MaximizeBox=false;AllowDrop=true;KeyPreview=true;
@@ -58,25 +58,38 @@ public class TastePanel:Form {
   Add("theme","切换深浅色","切换浅色或深色",delegate{dark=!dark;Appearance();});
   Add("focus","切换大图","切换大图与偏好面板",delegate{focus=!focus;Appearance();});
   Add("open","全部壁纸","打开自动保存的壁纸文件夹",delegate{run("open","");});
-  Add("like","喜欢","加入收藏。右键可撤销偏好",delegate{Submit("like",m.Path);});
+  Add("favorites","我的喜欢","打开收藏目录",delegate{if(SelectFavorites(false))Keeper.OpenFavorites();});
+  Add("destination","更改收藏位置","选择「喜欢」的保存位置，已有收藏会保留在原处",delegate{SelectFavorites(true);});
+  Add("like","喜欢","保存原图到收藏目录。右键可撤销偏好",delegate{if(SelectFavorites(false))Submit("like",m.Path);});
   Add("less","少推荐","减少相似画面，自动预览下一张",delegate{Submit("less",m.Path);});
   Add("dislike","不喜欢","撤销这张图的偏好并跳过它，保留收藏文件",delegate{Submit("dislike",m.Path);});
   Add("preview","换一张","预览其他推荐，保持桌面不变",delegate{Submit("preview","");});
   Add("apply","设为壁纸","将预览图设为桌面壁纸",delegate{Submit("apply",m.Path);});
   Add("slider","新鲜感","拖动或使用左右方向键调节",delegate{});
-  Add("online","在线图源","使用标有 CC0 许可的 Wikimedia Commons 图片",delegate{
-   if(m.Online && String.IsNullOrEmpty(m.Folder)){Message("请先选择本地图库，再关闭在线图源。");return;}
-   Submit("online",m.Online?"false":"true");
+  foreach(int id in Feeds.Ids){
+   int feed=id;
+   Add("feed"+feed,Feeds.Name(feed),Feeds.Description(feed),delegate{Submit("feeds",(m.FeedMask^feed).ToString());});
+   actions["feed"+feed].AccessibleRole=AccessibleRole.CheckButton;
+  }
+  Add("origin","查看来源","打开作品页面，查看原图和授权信息",delegate{
+   if(Feeds.Page(m.Link)!=0)System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(m.Link){UseShellExecute=true});
   });
   Add("folder","选择本地图库","选择本地图片文件夹",ChooseFolder);
   Add("clear","移除本地图库","保留原文件，停止从此目录选图",delegate{
-   if(!m.Online){Message("请先开启在线图源，再移除本地图库。");return;}
    Submit("folder","");
   });
   actions["like"].ContextMenuStrip=feedbackMenu;
   actions["dislike"].ContextMenuStrip=feedbackMenu;
   LayoutActions();Render();
-  Shown+=delegate{started=true;Submit("","");};
+  Shown+=delegate{
+   started=true;
+   BeginInvoke((Action)delegate{
+    if(IsDisposed)return;
+    RefreshFavoritePath();
+    if(String.IsNullOrEmpty(favoritePath))SelectFavorites(false);
+    Submit("","");
+   });
+  };
   Activated+=delegate{
    if(started&&!busy&&!browsing&&!hasPending && DateTime.UtcNow-loaded>TimeSpan.FromSeconds(2))Submit("","");
   };
@@ -122,10 +135,11 @@ public class TastePanel:Form {
  }
  void LayoutActions(){
   SuspendLayout();
-  bool available=m!=null,canPreview=available && (m.Online || !String.IsNullOrEmpty(m.Folder));
+  bool available=m!=null,canPreview=available && (m.FeedMask!=0 || !String.IsNullOrEmpty(m.Folder));
   bool local=available&&!String.IsNullOrEmpty(m.Folder),pending=available&&m.IsPreview;
-  Place("back",291,15,138,42,pending);
-  Place("file",633,15,118,42);Place("theme",797,14,44,44);
+  Place("back",158,15,140,42,pending);
+  Place("favorites",442,16,115,40);Place("destination",559,16,65,40);
+  Place("file",640,15,119,42);Place("theme",797,14,44,44);
   Place("focus",849,14,44,44);Place("open",909,16,129,40);
   if(focus){
    Place("like",454,544,99,46,true,available);Place("less",562,544,99,46,true,available);
@@ -136,10 +150,37 @@ public class TastePanel:Form {
    Place("dislike",260,565,105,46,true,available);Place("preview",439,565,112,46,true,canPreview);
    Place("apply",561,565,145,46,true,pending);
   }
-  Place("slider",752,284,272,38,!focus,available);Place("online",757,452,260,50,!focus,available);
-  Place("folder",757,517,local?223:260,45,!focus,available);Place("clear",981,517,36,45,!focus&&local);
-  if(local)tip.SetToolTip(actions["folder"],m.Folder);
+  Place("slider",752,252,272,36,!focus,available);
+  for(int i=0;i<Feeds.Ids.Length;i++){
+   int id=Feeds.Ids[i];string key="feed"+id;
+   Place(key,753,388+i*39,268,38,!focus,available);
+   actions[key].AccessibleName=Feeds.Name(id)+(available && (m.FeedMask&id)!=0?"，已勾选":"，未勾选");
+  }
+  Place("folder",753,551,local?224:268,47,!focus,available);Place("clear",981,554,40,40,!focus&&local);
+  Place("origin",608,525,100,33,!focus && available && !String.IsNullOrEmpty(m.Link));
+  if(available)tip.SetToolTip(actions["origin"],m.Detail);
+  tip.SetToolTip(actions["folder"],local?m.Folder:"从本地文件夹挑选推荐，和「我的喜欢」分开设置");
   ResumeLayout(false);
+ }
+ void RefreshFavoritePath(){
+  favoritePath=Keeper.FavoriteFolder();
+  tip.SetToolTip(actions["favorites"],favoritePath.Length==0?"选择喜欢的壁纸保存位置":favoritePath);
+  tip.SetToolTip(actions["destination"],favoritePath.Length==0?"选择本地收藏目录":"更改保存位置，已有图片保留在原处\n"+favoritePath);
+  tip.SetToolTip(actions["like"],"保存原图到收藏目录。右键可撤销偏好。\n"+favoritePath);
+ }
+ bool SelectFavorites(bool change){
+  browsing=true;defer.Stop();
+  try{
+   string old=Keeper.FavoriteFolder();
+   if(!Keeper.ChooseFavorites(this,change)){
+    if(old.Length==0)Message("还没设置收藏位置，点「喜欢」时可以再选。");
+    return false;
+   }
+   RefreshFavoritePath();
+   if(change||old!=favoritePath)Message("收藏位置已设为 "+favoritePath);
+   return true;
+  }catch(Exception ex){Message(ex.Message);return false;}
+  finally{browsing=false;loaded=DateTime.UtcNow;if(hasPending)defer.Start();}
  }
  void ChooseFile(){
   using(var file=new OpenFileDialog{Title="打开要预览的图片",Filter="壁纸图片|*.jpg;*.jpeg;*.bmp;*.png"}){
@@ -187,17 +228,21 @@ public class TastePanel:Form {
     return read();
    });
    if(IsDisposed)return;
-   hasPending=false;m=data;fresh=data.Fresh;
+   hasPending=false;m=data;fresh=data.Fresh;RefreshFavoritePath();
    UpdateImage();
    LayoutActions();
    switch(action){
     case "apply":note="已设为桌面壁纸。";break;
     case "preview":note="正在预览，点击「设为壁纸」才会更换桌面。";break;
-    case "like":note="已收藏。右键点击「已喜欢」可撤销偏好。";break;
+    case "like":note="原图已收藏到 "+favoritePath;break;
     case "less":case "dislike":note=feedback;break;
     case "undo":note="已撤销偏好，保留收藏文件。";break;
     case "fresh":note="已保存新鲜感比例。";break;
-    default:note=m.IsPreview?"正在预览，桌面未改变。":shortcut;break;
+    case "feeds":case "folder":
+     note=m.FeedMask==0 && String.IsNullOrEmpty(m.Folder)?"已暂停推荐。勾选图源或添加本地图库即可恢复。":
+       m.FeedMask==0?"已切换到本地图库。":"图源已保存，下一张推荐使用新设置。";
+     break;
+    default:note=m.IsPreview?"正在预览，桌面未改变。":favoritePath.Length==0?"点「我的喜欢」选择保存位置。":shortcut+"     ·     "+favoritePath;break;
    }
   }catch(Exception ex){note=ex.Message;}
   finally{busy=false;loaded=DateTime.UtcNow;if(!IsDisposed)Render();}
@@ -226,9 +271,9 @@ public class TastePanel:Form {
    var s=new Surface(g,dark);
    string info=data.Reason??"";
    if(data.Disliked && !info.Contains("少推荐"))info="已标记不喜欢，可右键撤销";
-   if(!String.IsNullOrEmpty(data.Detail) && data.Detail.StartsWith("CC0"))info+="    ·    "+data.Detail.Split('\r','\n')[0];
+   if(!String.IsNullOrEmpty(data.Link))info=Feeds.Site(data.Link)+"    ·    "+data.Detail.Split('\r','\n')[0]+"    ·    "+info;
    s.Draw(photo,name,data.Tags??"",data.Summary??"",data.Likes,fresh,!String.IsNullOrEmpty(data.Folder),
-      data.Online,data.Liked,data.Disliked,focus,note,data.IsPreview,info);
+      data.FeedMask,data.Liked,data.Disliked,focus,note,data.IsPreview,info,favoritePath.Length>0,!String.IsNullOrEmpty(data.Link));
    if(busy){
     var x=focus?778:439;
     s.Box(x,focus?544:565,focus?99:112,46,10,s.surface);

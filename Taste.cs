@@ -70,6 +70,12 @@ public class Vote {
 public class Preferences {
  public int Fresh=30, Budget=0;
  public bool Online=false;
+ public int SelectedFeeds=-1;
+ public int EnabledFeeds(){return SelectedFeeds<0?(Online?Feeds.Classic:0):SelectedFeeds&Feeds.All;}
+ public void SetFeeds(int mask){
+  if(mask<0 || mask>Feeds.All)throw new ArgumentOutOfRangeException("mask");
+  SelectedFeeds=mask;Online=mask!=0;
+ }
  public string Folder="", LastDay="",Reason="",LastPick="";
  public List<string> Screens=new List<string>(), Recent=new List<string>();
  public Dictionary<string,Vote> Votes=new Dictionary<string,Vote>();

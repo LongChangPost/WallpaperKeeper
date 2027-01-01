@@ -47,8 +47,19 @@ function New-KeeperLink([string]$Path,[string]$Mode,[string]$Description,[int]$I
 }
 $hotkey=Join-Path ([Environment]::GetFolderPath('Programs')) '收藏当前壁纸.lnk'
 $start=Join-Path ([Environment]::GetFolderPath('Startup')) 'WallpaperKeeper.lnk'
-New-KeeperLink "$root\拾景 · 壁纸偏好.lnk" 'panel' '喜欢、少推荐、新鲜感和图源' 67
-New-KeeperLink "$root\双击收藏当前壁纸.lnk" '' '收藏壁纸并记为喜欢，也可以拖放图片到这里' 102
+New-KeeperLink "$root\拾景.lnk" 'panel' '拾景' 67
+# Keep only the main entry in the desktop folder. Retire links created by older versions.
+$previousLinks=@{'拾景 · 壁纸偏好.lnk'='panel';'双击收藏当前壁纸.lnk'=''}
+foreach($name in $previousLinks.Keys){
+ $path=Join-Path $root $name
+ if(!(Test-Path -LiteralPath $path -PathType Leaf)){continue}
+ $oldLink=$ws.CreateShortcut($path)
+ if($oldLink.TargetPath -eq $exe -and $oldLink.Arguments -eq $previousLinks[$name]){
+  $backup=Join-Path $homeDir ('previous-shortcuts\'+[Guid]::NewGuid().ToString('N'))
+  [void][IO.Directory]::CreateDirectory($backup)
+  Move-Item -LiteralPath $path -Destination $backup
+ }
+}
 New-KeeperLink $hotkey '' '收藏当前壁纸并记为喜欢' 102
 New-KeeperLink $start 'watch' '检测桌面背景变化并在本机学习偏好' 67
 $action=New-ScheduledTaskAction -Execute $exe -Argument 'daily' -WorkingDirectory $homeDir
