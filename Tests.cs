@@ -26,9 +26,9 @@ static class TestRunner {
 }
 
 static class Background {
-    public static string Display;
+    public static string Display, Additional;
     public static int Changes;
-    public static string[] Read() { return new[] { Display, Display }; }
+    public static string[] Read() { return new[] { Display, Additional ?? Display }; }
     public static void Apply(string path) {
         if (!File.Exists(path)) throw new IOException("Missing test image.");
         Display = path;
@@ -63,6 +63,12 @@ public partial class Keeper {
         return false;
     }
 
+    static bool RefusedImage(Action attempt) {
+        try { attempt(); }
+        catch (IOException) { return true; }
+        return false;
+    }
+
     static string Sample(string folder, int index, Color color) {
         Directory.CreateDirectory(folder);
         string file = Path.Combine(folder, "sample-" + index + ".png");
@@ -94,11 +100,66 @@ public partial class Keeper {
         Check(ranker.Score(b, false) < ranker.Score(c, false), "negative preference reduces similar scores");
     }
 
-    public static void RunTests(string sandbox) {
-        // Assign every storage path before the first call to the application.
+    static void UseSandbox(string sandbox) {
         home = Directory.CreateDirectory(Path.Combine(sandbox, "data")).FullName;
         root = Path.Combine(sandbox, "desktop-archive");
         Cache = Data("missing-cache");
+    }
+
+    static void TestSavedUpgrade(string sandbox) {
+        UseSandbox(sandbox);
+        var source = Data("local");
+        var votedPath = Sample(source, 51, Color.Red);
+        var voted = FileHash(votedPath);
+        var undone = FileHash(Sample(source, 52, Color.Blue));
+        var online = FileHash(Sample(source, 53, Color.Green));
+        var weak = FileHash(Sample(Data("manual"), 54, Color.Brown));
+        var applied = FileHash(Sample(Data("manual"), 55, Color.Purple));
+        var page = "https://commons.wikimedia.org/?curid=65";
+        var votes = new Dictionary<string,Vote> {
+            { voted, new Vote { Weight=1 } },
+            { weak, new Vote { Weight=.35 } },
+            { applied, new Vote { Weight=.8 } }
+        };
+        // Write the old schema directly, without the Saved property.
+        SaveData("preferences.json", new { Folder=source, Votes=votes });
+        File.WriteAllLines(Data("choices.jsonl"), new[] {
+            json.Serialize(new { hash=undone, action="like" }),
+            json.Serialize(new { hash=undone, action="undo" }),
+            json.Serialize(new { hash=online, action="like" }),
+            json.Serialize(new { hash=weak, action="external" }),
+            json.Serialize(new { hash=applied, action="apply" })
+        });
+        SaveData(Path.Combine("credits", online+".json"), new Entry { Hash=online, Key=page, License="CC0 1.0" });
+        var p = Load();
+        Check(p.Saved.Count==3 && p.Saved.ContainsKey(voted) && p.Saved.ContainsKey(undone) &&
+              !p.Votes.ContainsKey(undone) && p.Saved[online]==page && Seen(p,History(),false).Contains(page) &&
+              !Blocked(p,weak) && !Blocked(p,applied),
+              "upgrade restores explicit likes, undone likes and online sources without promoting weak votes");
+        var original = Background.Display = Sample(Data("desktop"), 56, Color.Gold);
+        int changes = Background.Changes;
+        Check(!Local(p).Any() && RefusedImage(()=>Command("preview","")) && RefusedImage(()=>Recommend(true)) &&
+              Background.Display==original && Background.Changes==changes && !History().Any() &&
+              Load().LastDay!=Today(), "all-saved sources cannot change or consume the daily wallpaper");
+        var fresh = Sample(source, 57, Color.Azure);
+        Command("preview","");
+        Check(PanelState().Path==fresh && Background.Display==original,
+              "a mixed folder previews its only unsaved image");
+        Command("back","");
+        Recommend(true);
+        Check(FileHash(Background.Display)==FileHash(fresh) && Background.Changes==changes+1 &&
+              History().Single().Hash==FileHash(fresh) && Load().LastDay==Today() && Load().Saved.Count==3,
+              "the daily picker uses the unsaved image and preserves the migrated favorites");
+        Background.Additional=Background.Display;
+        Background.Display=votedPath;
+        Check(PanelState().Path==Background.Additional && Background.Changes==changes+1,
+              "the panel skips a saved first monitor and can display the unsaved second monitor");
+        Background.Additional=null;
+    }
+
+    public static void RunTests(string sandbox) {
+        // Assign every storage path before the first call to the application.
+        UseSandbox(sandbox);
         var first = Sample(Data("external"), 1, Color.RoyalBlue);
         var other = Sample(Data("external"), 2, Color.RoyalBlue);
         var different = Sample(Data("external"), 3, Color.OrangeRed);
@@ -119,7 +180,7 @@ public partial class Keeper {
         Command("feeds","0");
         Check(Load().EnabledFeeds()==0 && !Load().Online,"all online feeds can be paused");
         Check(String.IsNullOrEmpty(FavoriteFolder()) && Rejected(()=>React(first,"like")) &&
-              Load().Votes.Count==0 && !Directory.GetFiles(root,"*.png").Any(),
+              Load().Votes.Count==0 && Load().Saved.Count==0 && !Directory.GetFiles(root,"*.png").Any(),
               "an unset destination never silently saves or learns");
         var favorites=Directory.CreateDirectory(Path.Combine(sandbox,"我的喜欢 A")).FullName;
         SetFavoriteFolder(favorites);
@@ -137,10 +198,18 @@ public partial class Keeper {
         Command("like", other);
         Command("like", other);
         var favorite = Directory.GetFiles(favorites, "*.png").Single();
-        Check(Load().Votes[id].Weight == 1 && FileHash(favorite) == id && !Directory.GetFiles(root,"*.png").Any(),
+        Check(Load().Votes[id].Weight == 1 && Load().Saved.Single().Key==id &&
+              FileHash(favorite) == id && !Directory.GetFiles(root,"*.png").Any(),
               "likes save original bytes exactly once in the selected folder");
+        Check(String.IsNullOrEmpty(PanelState().Path) && Background.Display==other && Background.Changes==0,
+              "a saved current wallpaper is hidden in the panel without changing the desktop");
+        Command("preview", first);
+        Command("back","");
+        Check(String.IsNullOrEmpty(PanelState().Path) && !PanelState().IsPreview,
+              "returning from preview never brings a saved desktop image back");
         Command("undo", other);
-        Check(Load().Votes.Count == 0 && FileHash(favorite) == id, "undo clears feedback and preserves favorite");
+        Check(Load().Votes.Count == 0 && FileHash(favorite) == id && Load().Saved.ContainsKey(id) &&
+              String.IsNullOrEmpty(PanelState().Path), "undo clears feedback and keeps the favorite hidden");
         Command("less", other);
         Check(Load().Votes[id].Weight == -1 && Profile(Load()).examples.Single().Value < 0, "less creates negative feedback");
         Background.Display = first;
@@ -195,25 +264,46 @@ public partial class Keeper {
         Check(FavoriteFolder()==second && Load().Folder==Path.GetDirectoryName(local) &&
               FileHash(favorite)==id && !Directory.GetFiles(second).Any(),
               "changing favorites preserves existing images and source selection");
+        var renamed=Path.Combine(Data("other-source"),"renamed.png");
+        Directory.CreateDirectory(Path.GetDirectoryName(renamed));
+        File.Copy(favorite,renamed);
+        Check(RefusedImage(()=>Command("preview",renamed)) && RefusedImage(()=>Command("preview",favorite)) &&
+              Load().Saved.ContainsKey(id) && pending==null, "switching folders or renaming a favorite cannot reopen it");
         Command("preview","");
         var current=PanelState();
         Check(current.IsPreview && current.Path==local && Background.Display==original &&
               History().Count==h.Count, "previews do not apply or archive the picture");
+        var stale=pending;
         Command("like",local);
-        Check(PanelState().Liked && Load().Votes[sampleId].Weight==1 && Background.Display==original &&
+        Check(pending==null && PanelState().Path!=local && Load().Votes[sampleId].Weight==1 &&
+              Load().Saved.ContainsKey(sampleId) && Background.Display==original &&
               FileHash(Directory.GetFiles(second,"*.png").Single())==sampleId && History().Count==h.Count,
-              "liking a preview saves its original without applying or archiving it");
+              "liking a preview clears it and saves its original without applying or archiving it");
+        pending=stale; // Another process may have saved an image while it was open.
+        Check(RefusedImage(()=>Command("apply",local)) && Background.Display==original &&
+              History().Count==h.Count && PanelState().Path!=local,
+              "a stale saved preview cannot be applied or displayed");
+        Command("back","");
         Command("dislike",local);
-        Check(!Load().Votes.ContainsKey(sampleId) && Blocked(Load(),sampleId) && PanelState().Disliked &&
+        Check(!Load().Votes.ContainsKey(sampleId) && Load().Hidden.ContainsKey(sampleId) &&
               Directory.GetFiles(second).Any(x=>FileHash(x)==sampleId), "dislike hides a file and preserves its favorite");
         Command("undo",local);
-        Check(!Blocked(Load(),sampleId),"undo clears the rejection");
+        Check(!Load().Hidden.ContainsKey(sampleId) && Blocked(Load(),sampleId) &&
+              RefusedImage(()=>Command("preview",local)) && RefusedImage(()=>Command("preview","")),
+              "undo clears a rejection without putting a saved image back into the picker");
+        var manual=Sample(Data("manual"),42,Color.Orange);
+        var manualId=FileHash(manual);
+        Command("preview",manual);
+        Command("dislike",manual);
+        Check(PanelState().Disliked && Blocked(Load(),manualId),"dislike hides an unsaved image");
+        Command("undo",manual);
+        Check(!Blocked(Load(),manualId),"undo restores an unsaved rejected image");
         Command("back","");
         Check(!PanelState().IsPreview && Background.Display==original, "returning from preview keeps desktop");
-        Command("preview",local);
-        Command("apply",local);
-        Check(!PanelState().IsPreview && FileHash(Background.Display)==sampleId &&
-              History().Count==h.Count+1 && Load().Votes[sampleId].Weight>0,
+        Command("preview",manual);
+        Command("apply",manual);
+        Check(!PanelState().IsPreview && FileHash(Background.Display)==manualId &&
+              History().Count==h.Count+1 && Load().Votes[manualId].Weight>0 && !Load().Saved.ContainsKey(manualId),
               "only explicit apply changes the desktop and archives a manual selection");
         var sameName=Sample(Data("other-source"),41,Color.DarkBlue);
         React(sameName,"like");
@@ -225,6 +315,7 @@ public partial class Keeper {
         SetFavoriteFolder(missing);
         Directory.Move(missing,Path.Combine(sandbox,"detached"));
         Check(Rejected(()=>React(different,"like")) && !Load().Votes.ContainsKey(FileHash(different)) &&
+              !Load().Saved.ContainsKey(FileHash(different)) &&
               !Directory.Exists(missing) && !Directory.GetFiles(root,"*.png").Any() &&
               Directory.GetFiles(second,"*.png").Length==2 && History().Count==h.Count+1,
               "unavailable destination never recreates, silently redirects, or records a like");
@@ -263,13 +354,22 @@ public partial class Keeper {
         SelectCandidate(new Candidate{Web=art,Title=art.copyright},image,Hash(image),"test");
         string temporary=pending.Path;
         Command("like",temporary);
-        Command("back","");
-        Command("preview",Directory.GetFiles(second).Single(f=>FileHash(f)==Hash(image)));
-        var reopened=PanelState();
-        Check(!File.Exists(temporary) && reopened.Link==art.source && reopened.Detail.Contains(art.author) &&
-              reopened.Detail.Contains(art.license) && Directory.GetFiles(second,"*.json").Length==0,
-              "reopening a liked preview preserves its original credit without cluttering the favorite folder");
-        Command("back","");
+        var webFile=Directory.GetFiles(second).Single(f=>FileHash(f)==Hash(image));
+        var credit=ReadData<Entry>(Path.Combine("credits",Hash(image)+".json"));
+        Check(pending==null && !File.Exists(temporary) && RefusedImage(()=>Command("preview",webFile)) &&
+              credit.Hash==Hash(image) && credit.Key==art.source && credit.Author==art.author &&
+              credit.License==art.license && Directory.GetFiles(second,"*.json").Length==0,
+              "saving an online preview removes the temporary image and keeps credits outside the favorites folder");
+        pool.Mask=Feeds.Nature|Feeds.Met;
+        pool.Items.Single(c=>c.Web==art).Id=manualId; // The thumbnail hash differs from the full original.
+        SaveData("pool.json",pool);
+        var seen=Seen(Load(),new List<Entry>(),false);
+        var available=WebChoices(seen,pool.Mask);
+        Check(Load().Saved[Hash(image)]==art.source && seen.Contains(art.source) &&
+              seen.Contains(Reserve(Feeds.Met).Source.source) && available.Count==3 &&
+              available.All(c=>c.Web.source!=art.source),
+              "saved web sources filter cached thumbnails and mark the offline reserve as already seen");
+        TestSavedUpgrade(Path.Combine(sandbox,"upgrade"));
         Check(Sources.Calls == 0, "no network requests");
     }
 }

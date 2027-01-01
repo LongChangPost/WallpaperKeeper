@@ -79,6 +79,13 @@ public class Preferences {
  public string Folder="", LastDay="",Reason="",LastPick="";
  public List<string> Screens=new List<string>(), Recent=new List<string>();
  public Dictionary<string,Vote> Votes=new Dictionary<string,Vote>();
+ // A saved original stays out of rotation even if its taste vote is later cleared.
+ // Null marks preferences from before this index existed.
+ public Dictionary<string,string> Saved;
+ public bool IsSaved(string id){
+  Vote vote;
+  return (Saved!=null && Saved.ContainsKey(id)) || (Votes.TryGetValue(id,out vote) && vote.Weight>=1);
+ }
  // Rejections hide this exact image. Only "less" also contributes a negative style vote.
  public Dictionary<string,string> Hidden=new Dictionary<string,string>();
  public void Record(string id,double amount){

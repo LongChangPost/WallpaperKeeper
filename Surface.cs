@@ -4,7 +4,7 @@ using System.Drawing.Drawing2D;
 using System.Linq;
 public partial class Surface:Art{
  public Surface(Graphics g,bool night):base(g,night){}
- public void Draw(Image photo,string title,string tags,string summary,int likes,int fresh,bool local,int feeds,bool liked,bool less,bool cinema,string hint,bool preview=true,string credit="",bool configured=false,bool linked=false){
+ public void Draw(Image photo,string title,string tags,string summary,int likes,int fresh,bool local,int feeds,bool empty,bool less,bool cinema,string hint,bool preview=true,string credit="",bool configured=false,bool linked=false){
   g.Clear(C(baseColor));
   Logo(30,18,36);
   Text("拾景",74,13,75,44,22,ink,true);
@@ -22,14 +22,22 @@ public partial class Surface:Art{
   Glyph(dark?"\uE706":"\uE708",810,27,18,muted);
   Glyph(cinema?"\uE713":"\uE740",862,27,18,muted);
   Action("\uE8B7","全部壁纸",909,16,129,40,surface,ink);
-  if(cinema){
+  if(empty){
+   int center=cinema?534:368;
+   Glyph("\uEB52",center-17,234,34,accent);
+   Text("已收藏的壁纸不再显示",center-250,283,500,44,22,ink,true,1);
+   Text("点上方「我的喜欢」查看原图",center-250,327,500,32,14,muted,false,1);
+   if(feeds!=0 || local)Action("\uE8B1","换一张",center-66,384,132,44,accent,baseColor);
+   else Text("选择壁纸来源，或打开一张新图片",center-250,384,500,36,14,muted,false,1);
+   if(cinema){Text(hint,30,628,1008,24,12,muted);return;}
+  }else if(cinema){
    Photo(photo,28,73,1012,554,16);
    using(var p=Shape(28,73,1012,554,16))using(var shade=new LinearGradientBrush(new Point(0,428),new Point(0,629),Color.Transparent,Color.FromArgb(227,7,9,19))){
     var clip=g.Save();g.SetClip(p);g.FillRectangle(shade,28,428,1012,200);g.Restore(clip);
    }
    Text(title,53,514,398,49,25,0xFFFFFF,true);
    Text(tags,54,562,390,34,14,0xE4E7F1);
-   Action(liked?"\uEB52":"\uEB51",liked?"已喜欢":"喜欢",454,544,99,46,0x282935,liked?0xFF9CB7:0xFFFFFF);
+   Action("\uEB51","喜欢",454,544,99,46,0x282935,0xFFFFFF);
    Action("\uE8E0","少推荐",562,544,99,46,0x282935,0xFFFFFF);
    Action("\uE711","不喜欢",670,544,99,46,0x282935,0xFFFFFF);
    Action("\uE8B1","换一张",778,544,99,46,0x282935,0xFFFFFF);
@@ -37,6 +45,7 @@ public partial class Surface:Art{
    if(!String.IsNullOrWhiteSpace(hint))Text(hint,30,628,1008,24,12,muted);
    return;
   }
+  if(!empty){
   Photo(photo,30,74,676,380,14);
   Text(title,29,464,671,41,23,ink,true);
   Text(tags,30,505,675,26,14,muted);
@@ -45,11 +54,12 @@ public partial class Surface:Art{
    Text("查看来源",612,525,70,33,13,accent,true,2);
    Glyph("\uE8A7",690,535,13,accent);
   }
-  Action(liked?"\uEB52":"\uEB51",liked?"已喜欢":"喜欢",30,565,105,46,liked?(dark?0x402833:0xFFF0F4):baseColor,liked?(dark?0xFF9CB7:0xC92555):ink,liked?-1:line);
+  Action("\uEB51","喜欢",30,565,105,46,baseColor,ink,line);
   Action("\uE8E0","少推荐",145,565,105,46,baseColor,ink,line);
   Action("\uE711","不喜欢",260,565,105,46,baseColor,ink,line);
   Action("\uE8B1","换一张",439,565,112,46,surface,ink);
   Action("\uE7F4","设为壁纸",561,565,145,46,preview?(dark?0xEDF0FF:0x202432):surface,preview?(dark?0x202432:0xFFFFFF):muted);
+  }
   Box(737,74,301,537,15,surface);
   Text("我的偏好",759,93,152,33,18,ink,true);
   Text("偏好样本  "+likes+" 张",908,95,106,30,13,muted,false,2);

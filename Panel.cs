@@ -12,7 +12,7 @@ using System.Windows.Forms;
 public class PanelModel {
  public string Path,Title,Tags,Summary,Folder,Reason,Detail,Link;
  public int Fresh=30,Likes,FeedMask;
- public bool IsPreview,Liked,Disliked;
+ public bool IsPreview,Disliked;
 }
 
 public class TastePanel:Form {
@@ -21,6 +21,7 @@ public class TastePanel:Form {
  readonly ToolTip tip=new ToolTip{AutoPopDelay=13000,InitialDelay=480,ReshowDelay=150};
  readonly System.Windows.Forms.Timer defer=new System.Windows.Forms.Timer{Interval=430};
  readonly ContextMenuStrip feedbackMenu=new ContextMenuStrip();
+ FileSystemWatcher feedbackChanges;
  readonly Dictionary<string,Hot> actions=new Dictionary<string,Hot>();
  readonly string settings=System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"appearance.txt");
  readonly string shortcut="Ctrl + Alt + W    收藏当前桌面壁纸";
@@ -52,7 +53,7 @@ public class TastePanel:Form {
    BeginInvoke((Action)delegate{if(!IsDisposed){SetSize(e.DeviceDpiNew,Screen.FromControl(this).WorkingArea);LayoutActions();Render();}});
   };
   defer.Tick+=delegate{if(actions["slider"].Capture)return;defer.Stop();if(!busy && hasPending)Submit("fresh","");};
-  feedbackMenu.Items.Add("撤销这张壁纸的偏好",null,delegate{if(!busy&&m!=null)Submit("undo",m.Path);});
+  feedbackMenu.Items.Add("撤销这张壁纸的偏好",null,delegate{if(!busy&&m!=null&&!String.IsNullOrEmpty(m.Path))Submit("undo",m.Path);});
   Add("back","返回当前桌面","离开预览，查看当前桌面",delegate{Submit("back","");});
   Add("file","打开图片","选择本地图片预览，也可以直接拖入窗口",ChooseFile);
   Add("theme","切换深浅色","切换浅色或深色",delegate{dark=!dark;Appearance();});
@@ -83,6 +84,11 @@ public class TastePanel:Form {
   LayoutActions();Render();
   Shown+=delegate{
    started=true;
+   // A shortcut can save the current picture from a separate process.
+   feedbackChanges=new FileSystemWatcher(Keeper.home,"choices.jsonl"){
+    SynchronizingObject=this,NotifyFilter=NotifyFilters.LastWrite|NotifyFilters.Size|NotifyFilters.FileName};
+   feedbackChanges.Changed+=RefreshFeedback;feedbackChanges.Created+=RefreshFeedback;
+   feedbackChanges.EnableRaisingEvents=true;
    BeginInvoke((Action)delegate{
     if(IsDisposed)return;
     RefreshFavoritePath();
@@ -114,6 +120,9 @@ public class TastePanel:Form {
    if(hasPending)try{run("fresh",fresh.ToString());}catch(Exception ex){e.Cancel=true;Message(ex.Message);}
   };
  }
+ void RefreshFeedback(object sender,FileSystemEventArgs e){
+  if(!IsDisposed && !busy && !browsing && !hasPending && m!=null && !String.IsNullOrEmpty(m.Path))Submit("","");
+ }
  void SetSize(int dpi,Rectangle work){
   ratio=Math.Min(dpi/96f,Math.Min((work.Width-38)/(float)W,(work.Height-82)/(float)H));
   ratio=Math.Max(.5f,ratio);
@@ -136,12 +145,17 @@ public class TastePanel:Form {
  void LayoutActions(){
   SuspendLayout();
   bool available=m!=null,canPreview=available && (m.FeedMask!=0 || !String.IsNullOrEmpty(m.Folder));
+  bool empty=available && String.IsNullOrEmpty(m.Path);
   bool local=available&&!String.IsNullOrEmpty(m.Folder),pending=available&&m.IsPreview;
   Place("back",158,15,140,42,pending);
   Place("favorites",442,16,115,40);Place("destination",559,16,65,40);
   Place("file",640,15,119,42);Place("theme",797,14,44,44);
   Place("focus",849,14,44,44);Place("open",909,16,129,40);
-  if(focus){
+  if(empty){
+   Place("like",0,0,1,1,false,false);Place("less",0,0,1,1,false,false);
+   Place("dislike",0,0,1,1,false,false);Place("apply",0,0,1,1,false,false);
+   Place("preview",focus?468:302,384,132,44,canPreview,canPreview);
+  }else if(focus){
    Place("like",454,544,99,46,true,available);Place("less",562,544,99,46,true,available);
    Place("dislike",670,544,99,46,true,available);Place("preview",778,544,99,46,true,canPreview);
    Place("apply",886,544,129,46,true,pending);
@@ -166,7 +180,7 @@ public class TastePanel:Form {
   favoritePath=Keeper.FavoriteFolder();
   tip.SetToolTip(actions["favorites"],favoritePath.Length==0?"选择喜欢的壁纸保存位置":favoritePath);
   tip.SetToolTip(actions["destination"],favoritePath.Length==0?"选择本地收藏目录":"更改保存位置，已有图片保留在原处\n"+favoritePath);
-  tip.SetToolTip(actions["like"],"保存原图到收藏目录。右键可撤销偏好。\n"+favoritePath);
+  tip.SetToolTip(actions["like"],"收藏原图并预览下一张。收藏过的图片不再出现。\n"+favoritePath);
  }
  bool SelectFavorites(bool change){
   browsing=true;defer.Stop();
@@ -214,18 +228,29 @@ public class TastePanel:Form {
   busy=true;defer.Stop();
   bool rate=hasPending;int level=fresh;
   string feedback="";
-  bool advance=action=="less"||action=="dislike";
-  Message(advance||action=="preview"?"正在挑选下一张…":action=="apply"?"正在设置壁纸…":"正在读取…");
+  bool advance=action=="like"||action=="less"||action=="dislike";
+  bool autoPreview=action=="" && (m==null || !String.IsNullOrEmpty(m.Path));
+  Message(action=="like"?"正在保存原图…":advance||action=="preview"?"正在挑选下一张…":action=="apply"?"正在设置壁纸…":"正在读取…");
   try{
    var data=await Worker(delegate{
     if(rate)run("fresh",level.ToString());
     if(action!=""&&action!="fresh")run(action,arg);
     if(advance){
-     feedback=action=="less"?"已减少相似推荐":"已跳过这张图";
+     feedback=action=="like"?"已保存到「我的喜欢」":action=="less"?"已减少相似推荐":"已跳过这张图";
+     if(action=="like")BeginInvoke((Action)delegate{
+      if(IsDisposed)return;
+      m.Path=null;m.Link=null;m.IsPreview=false;
+      UpdateImage();LayoutActions();Message("已保存到「我的喜欢」，正在挑选下一张…");
+     });
      try{run("preview","");feedback+="，正在预览下一张。";}
      catch(Exception){feedback+="。暂时没有其他可用图片，可以打开本地图片。";}
     }
-    return read();
+    var state=read();
+    if(autoPreview && String.IsNullOrEmpty(state.Path) && (state.FeedMask!=0 || !String.IsNullOrEmpty(state.Folder))){
+     try{run("preview","");return read();}
+     catch(Exception){feedback="暂时没有可用的新图。可点「换一张」重试，或更换图源。";}
+    }
+    return state;
    });
    if(IsDisposed)return;
    hasPending=false;m=data;fresh=data.Fresh;RefreshFavoritePath();
@@ -234,20 +259,24 @@ public class TastePanel:Form {
    switch(action){
     case "apply":note="已设为桌面壁纸。";break;
     case "preview":note="正在预览，点击「设为壁纸」才会更换桌面。";break;
-    case "like":note="原图已收藏到 "+favoritePath;break;
-    case "less":case "dislike":note=feedback;break;
+    case "like":case "less":case "dislike":note=feedback;break;
     case "undo":note="已撤销偏好，保留收藏文件。";break;
     case "fresh":note="已保存新鲜感比例。";break;
     case "feeds":case "folder":
      note=m.FeedMask==0 && String.IsNullOrEmpty(m.Folder)?"已暂停推荐。勾选图源或添加本地图库即可恢复。":
        m.FeedMask==0?"已切换到本地图库。":"图源已保存，下一张推荐使用新设置。";
      break;
-    default:note=m.IsPreview?"正在预览，桌面未改变。":favoritePath.Length==0?"点「我的喜欢」选择保存位置。":shortcut+"     ·     "+favoritePath;break;
+    default:note=feedback!=""?feedback:m.IsPreview?"正在预览，桌面未改变。":favoritePath.Length==0?"点「我的喜欢」选择保存位置。":shortcut+"     ·     "+favoritePath;break;
    }
   }catch(Exception ex){note=ex.Message;}
   finally{busy=false;loaded=DateTime.UtcNow;if(!IsDisposed)Render();}
  }
  void UpdateImage(){
+  if(String.IsNullOrEmpty(m.Path)){
+   tip.SetToolTip(this,"");loadedPhoto=null;
+   if(photo!=null){photo.Dispose();photo=null;}
+   return;
+  }
   tip.SetToolTip(this,(m.Title??"")+Environment.NewLine+(m.Detail??""));
   var file=new FileInfo(m.Path);
   string key=file.FullName+"|"+file.LastWriteTimeUtc.Ticks;
@@ -272,9 +301,10 @@ public class TastePanel:Form {
    string info=data.Reason??"";
    if(data.Disliked && !info.Contains("少推荐"))info="已标记不喜欢，可右键撤销";
    if(!String.IsNullOrEmpty(data.Link))info=Feeds.Site(data.Link)+"    ·    "+data.Detail.Split('\r','\n')[0]+"    ·    "+info;
+   bool empty=m!=null && String.IsNullOrEmpty(data.Path);
    s.Draw(photo,name,data.Tags??"",data.Summary??"",data.Likes,fresh,!String.IsNullOrEmpty(data.Folder),
-      data.FeedMask,data.Liked,data.Disliked,focus,note,data.IsPreview,info,favoritePath.Length>0,!String.IsNullOrEmpty(data.Link));
-   if(busy){
+      data.FeedMask,empty,data.Disliked,focus,note,data.IsPreview,info,favoritePath.Length>0,!String.IsNullOrEmpty(data.Link));
+   if(busy && !empty){
     var x=focus?778:439;
     s.Box(x,focus?544:565,focus?99:112,46,10,s.surface);
     s.Text("处理中…",x,focus?544:565,focus?99:112,46,13,s.muted,false,1);
@@ -286,7 +316,7 @@ public class TastePanel:Form {
   if(frame!=null)e.Graphics.DrawImageUnscaled(frame,0,0);
  }
  protected override void Dispose(bool disposing){
-  if(disposing){defer.Dispose();feedbackMenu.Dispose();tip.Dispose();if(frame!=null)frame.Dispose();if(photo!=null)photo.Dispose();}
+  if(disposing){if(feedbackChanges!=null)feedbackChanges.Dispose();defer.Dispose();feedbackMenu.Dispose();tip.Dispose();if(frame!=null)frame.Dispose();if(photo!=null)photo.Dispose();}
   base.Dispose(disposing);
  }
  sealed class Hot:Button {

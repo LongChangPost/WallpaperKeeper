@@ -15,7 +15,13 @@ public partial class Keeper {
   }
  }
  static Preferences Load(){
-  return File.Exists(Data("preferences.json"))?ReadData<Preferences>("preferences.json"):new Preferences();
+  bool exists=File.Exists(Data("preferences.json"));
+  var p=exists?ReadData<Preferences>("preferences.json"):new Preferences();
+  if(p.Saved==null){
+   RestoreSaved(p);
+   if(exists)Commit(p);
+  }
+  return p;
  }
  static void Commit(Preferences p){SaveData("preferences.json",p);}
  static List<Entry> History(){
@@ -106,8 +112,10 @@ public partial class Keeper {
    var f=Analyze(id,file,ShortName(file));
    var p=Load();
    string msg=signal=="like"?SaveFavorite(file,id):"已更新偏好";
+   if(signal=="like" && !p.Saved.ContainsKey(id))p.Saved[id]="";
    if(signal=="like" && pending!=null && pending.Id==id && Feeds.Allowed(pending.Web,Feeds.All)){
     var web=pending.Web;
+    p.Saved[id]=web.source;
     SaveData(Path.Combine("credits",id+".json"),new Entry{
      Hash=id,Key=web.source,Credit=web.copyright,License=web.license,Author=web.author});
    }
@@ -131,14 +139,23 @@ public partial class Keeper {
   Observe();
   return Locked(delegate{
    var p=Load();
-   if(pending!=null && (!File.Exists(pending.Path) || FileHash(pending.Path)!=pending.Id))ForgetSelection();
-   string path=pending==null?Current()[0]:pending.Path,id=FileHash(path);
-   string title=pending==null?ShortName(path):pending.Title;
-   var f=Analyze(id,path,title);
+   if(pending!=null && (p.IsSaved(pending.Id) || SavedSource(p,pending.Web) ||
+      !File.Exists(pending.Path) || FileHash(pending.Path)!=pending.Id))ForgetSelection();
    var ranks=Profile(p);
    string summary=String.Join(" · ",ranks.examples.Where(x=>x.Value>0)
      .SelectMany(x=>x.Key.Tags.Select(t=>new {Tag=t,Weight=x.Value})).GroupBy(t=>t.Tag)
      .OrderByDescending(g=>g.Sum(t=>t.Weight)).Select(g=>g.Key).Take(6));
+   var model=new PanelModel{Fresh=p.Fresh,FeedMask=p.EnabledFeeds(),Folder=p.Folder,Summary=summary,
+      Likes=p.Votes.Count(v=>v.Value.Weight>0)};
+   string path=null,id=null;
+   if(pending!=null){path=pending.Path;id=pending.Id;}
+   else foreach(var file in Current()){
+    var hash=FileHash(file);
+    if(!p.IsSaved(hash)){path=file;id=hash;break;}
+   }
+   if(path==null)return model;
+   string title=pending==null?ShortName(path):pending.Title;
+   var f=Analyze(id,path,title);
    Vote vote;
    bool rated=p.Votes.TryGetValue(id,out vote);
    string note=rated?(vote.Weight<0?"已标记少推荐":vote.Weight==1?"已喜欢":vote.Weight>=.8?"手动设置":"外部切换 · 轻微偏好，可撤销"):
@@ -157,13 +174,17 @@ public partial class Keeper {
     link=item.Key;detail=item.License+"  "+item.Author+Environment.NewLine+link;
    }
    if(Feeds.Page(link)==0)link="";
-   return new PanelModel{Path=path,Title=title,Tags=String.Join(" · ",f.Tags),Fresh=p.Fresh,
-    Detail=detail,IsPreview=pending!=null,Liked=rated && vote.Weight>=1,Disliked=p.Hidden.ContainsKey(id),
-    FeedMask=p.EnabledFeeds(),Link=link,Folder=p.Folder,Summary=summary,Reason=note,Likes=p.Votes.Count(v=>v.Value.Weight>0)};
+   model.Path=path;model.Title=title;model.Tags=String.Join(" · ",f.Tags);model.Detail=detail;
+   model.IsPreview=pending!=null;model.Disliked=p.Hidden.ContainsKey(id);model.Link=link;model.Reason=note;
+   return model;
   });
  }
  static void Command(string action,string arg){
-  if(action=="like" || action=="less" || action=="undo" || action=="dislike"){React(arg,action);return;}
+  if(action=="like" || action=="less" || action=="undo" || action=="dislike"){
+   React(arg,action);
+   if(action=="like" && pending!=null && pending.Path==arg)ForgetSelection();
+   return;
+  }
   if(action=="preview"){Browse(arg);return;}
   if(action=="back"){ForgetSelection();return;}
   if(action=="apply"){ApplySelection(arg);return;}

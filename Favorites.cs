@@ -1,5 +1,7 @@
 ﻿using System;
 using System.IO;
+using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using System.Diagnostics;
@@ -9,6 +11,33 @@ public partial class Keeper {
  // Independent of both the recommendation source and the automatic archive.
  // A separate file also lets the panel and the hotkey share a choice across upgrades.
  const string FolderSetting="favorite-folder.json";
+ const string SavedNotice="这张图已收藏，请到「我的喜欢」查看。";
+ sealed class PriorChoice {public string action{get;set;} public string hash{get;set;}}
+ static void RestoreSaved(Preferences p){
+  p.Saved=new Dictionary<string,string>();
+  foreach(var pair in p.Votes)if(pair.Value.Weight>=1)p.Saved[pair.Key]="";
+  // A confirmed like survives an undo or a folder change. Unrelated files in
+  // the destination directory should never be mistaken for likes.
+  if(File.Exists(Data("choices.jsonl")))foreach(string line in File.ReadLines(Data("choices.jsonl"))){
+   try{
+    var item=json.Deserialize<PriorChoice>(line);
+    if(item!=null && item.action=="like" && Regex.IsMatch(item.hash??"",@"\A[0-9a-fA-F]{64}\z"))
+     p.Saved[item.hash.ToUpperInvariant()]="";
+   }catch(ArgumentException){}catch(InvalidOperationException){}
+  }
+  if(p.Saved.Count==0)return;
+  foreach(var entry in History())
+   if(entry.Hash!=null && p.Saved.ContainsKey(entry.Hash) && Feeds.Page(entry.Key)!=0)p.Saved[entry.Hash]=entry.Key;
+  foreach(string id in p.Saved.Keys.ToArray()){
+   if(!Regex.IsMatch(id,@"\A[0-9A-F]{64}\z"))continue;
+   string file=Path.Combine("credits",id+".json");
+   if(!File.Exists(Data(file)))continue;
+   try{
+    var credit=ReadData<Entry>(file);
+    if(credit!=null && credit.Hash==id && Feeds.Page(credit.Key)!=0)p.Saved[id]=credit.Key;
+   }catch(Exception ex){Log(ex.Message);}
+  }
+ }
  public static string FavoriteFolder(){
   if(!File.Exists(Data(FolderSetting)))return "";
   try{return ReadData<string>(FolderSetting)??"";}

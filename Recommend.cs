@@ -45,7 +45,9 @@ public partial class Keeper {
    throw new IOException("请选择 50 MB 以内的本地图片");
   byte[] bytes=File.ReadAllBytes(file.FullName);
   ImageType(bytes,false);
-  SelectCandidate(new Candidate{Title=ShortName(path),File=file.FullName},bytes,Hash(bytes),"本地预览");
+  string id=Hash(bytes);
+  if(Locked(Load).IsSaved(id))throw new IOException(SavedNotice);
+  SelectCandidate(new Candidate{Title=ShortName(path),File=file.FullName},bytes,id,"本地预览");
  }
  static void ApplySelection(string path){
   var selected=pending;
@@ -57,6 +59,7 @@ public partial class Keeper {
   var web=selected.Web;
   Locked(delegate{
    var p=Load();
+   if(p.IsSaved(id) || SavedSource(p,web))throw new IOException(SavedNotice);
    var key=web==null?"local:"+id:web.source;
    string target=Archive(b,selected.Title,key,selected.Title,web==null?null:web.author,web==null?null:web.license,"手动设置");
    var f=Analyze(id,target,selected.Title);
@@ -75,7 +78,7 @@ public partial class Keeper {
   if(String.IsNullOrEmpty(p.Folder)||!Directory.Exists(p.Folder))yield break;
   var rng=new Random();
   int count=0;
-  foreach(string path in Directory.EnumerateFiles(p.Folder).Where(x=>new[]{".jpg",".jpeg",".png",".bmp"}.Contains(Path.GetExtension(x).ToLowerInvariant())).OrderBy(x=>rng.Next()).Take(100)){
+  foreach(string path in Directory.EnumerateFiles(p.Folder).Where(x=>new[]{".jpg",".jpeg",".png",".bmp"}.Contains(Path.GetExtension(x).ToLowerInvariant())).OrderBy(x=>rng.Next())){
    Candidate c=null;
    try{
     var file=new FileInfo(path);
@@ -89,7 +92,29 @@ public partial class Keeper {
  }
  static bool Blocked(Preferences p,string id){
   Vote v;
-  return p.Screens.Contains(id)||p.Hidden.ContainsKey(id)||(p.Votes.TryGetValue(id,out v)&&v.Weight<0);
+  return p.IsSaved(id)||p.Screens.Contains(id)||p.Hidden.ContainsKey(id)||(p.Votes.TryGetValue(id,out v)&&v.Weight<0);
+ }
+ static bool SavedSource(Preferences p,Photo web){
+  return web!=null && !String.IsNullOrEmpty(web.source) && p.Saved!=null && p.Saved.ContainsValue(web.source);
+ }
+ // Older likes can predate source tracking. Once an original matches, keep
+ // that source out of the preview pool even if its thumbnail has a different hash.
+ static void MatchSavedSource(string id,Photo web){
+  if(!Feeds.Allowed(web,Feeds.All))return;
+  Locked(delegate{
+   var p=Load();string key;
+   if(p.Saved.TryGetValue(id,out key) && String.IsNullOrEmpty(key)){
+    p.Saved[id]=web.source;Commit(p);
+   }
+   return true;
+  });
+ }
+ static HashSet<string> Seen(Preferences p,List<Entry> history,bool browse){
+  var used=new HashSet<string>(history.Select(x=>x.Key));
+  used.UnionWith(p.Hidden.Values);
+  if(p.Saved!=null)used.UnionWith(p.Saved.Values.Where(s=>!String.IsNullOrEmpty(s)));
+  if(browse)used.UnionWith(browsed);
+  return used;
  }
  static Candidate Preview(Photo web){
   var b=Sources.Download(web,true);string id=Hash(b);
@@ -151,12 +176,16 @@ public partial class Keeper {
  }
  static void FillReserve(List<Candidate> options,HashSet<string> used,int selected){
   try{
+   var p=Locked(Load);
+   if(p.EnabledFeeds()!=selected)return;
    var spare=Reserve(selected);
-   if(spare!=null && !used.Contains(spare.Source.source))return;
-   var c=options.FirstOrDefault(x=>Feeds.Allowed(x.Web,selected) && !used.Contains(x.Web.source));
+   if(spare!=null && !Blocked(p,spare.Hash) && !SavedSource(p,spare.Source) && !used.Contains(spare.Source.source))return;
+   var c=options.FirstOrDefault(x=>Feeds.Allowed(x.Web,selected) && !SavedSource(p,x.Web) && !used.Contains(x.Web.source));
    if(c==null)return;
    var b=Sources.Download(c.Web,false);
-   Write(Data("reserve.jpg"),b,true);SaveData("reserve.json",new Spare{Source=c.Web,Hash=Hash(b)});
+   string hash=Hash(b);
+   if(Blocked(p,hash))return;
+   Write(Data("reserve.jpg"),b,true);SaveData("reserve.json",new Spare{Source=c.Web,Hash=hash});
   }catch(Exception ex){Log(ex.Message);}
  }
  static void Pick(bool daily,bool prepare,bool browse){
@@ -164,14 +193,13 @@ public partial class Keeper {
   var p=Locked(Load);
   if(daily && p.LastDay==Today()){Log("今天已更新");return;}
   var history=Locked(History);
-  var used=new HashSet<string>(history.Select(x=>x.Key));
-  used.UnionWith(p.Hidden.Values);
-  if(browse)used.UnionWith(browsed);
+  var used=Seen(p,history,browse);
   var ids=new HashSet<string>(history.Select(x=>x.Hash));
   var options=Local(p).ToList();
   int selected=p.EnabledFeeds();
-  options.AddRange(WebChoices(used,selected));
   var saved=Reserve(selected);
+  if(saved!=null && Blocked(p,saved.Hash)){used.Add(saved.Source.source);saved=null;}
+  options.AddRange(WebChoices(used,selected));
   if(saved!=null && !used.Contains(saved.Source.source) && !options.Any(x=>x.Web!=null && x.Web.source==saved.Source.source))
    options.Add(new Candidate{Web=saved.Source,Id=saved.Hash,F=Analyze(saved.Hash,Data("reserve.jpg"),saved.Source.copyright),Title=saved.Source.copyright});
   if(prepare){
@@ -203,11 +231,14 @@ public partial class Keeper {
    try{
     if(c.Web!=null && ++requests>4)continue;
     bytes=Full(c);hash=Hash(bytes);
+    if(c.Web!=null && p.IsSaved(hash)){MatchSavedSource(hash,c.Web);continue;}
     if(Blocked(p,hash) || (c.Web!=null && ids.Contains(hash)) || (browse && pending!=null && pending.Id==hash))continue;
     ImageType(bytes,c.Web!=null);
    }catch(Exception ex){Log(ex.Message);continue;}
    var reason=explore?"探索新风格":(p.Votes.Count==0?"初次探索 · 还在了解你的偏好":"参考近期偏好");
    if(browse){
+    var current=Locked(Load);
+    if(Blocked(current,hash) || SavedSource(current,c.Web))continue;
     SelectCandidate(c,bytes,hash,reason);
     browseBudget=(browseBudget+p.Fresh)%100;
     return;
@@ -216,7 +247,8 @@ public partial class Keeper {
    Observe();
    Locked(delegate{
     var latest=Load();
-    if(!latest.Screens.SequenceEqual(p.Screens) || latest.EnabledFeeds()!=selected || latest.Folder!=p.Folder || Blocked(latest,hash))
+    if(!latest.Screens.SequenceEqual(p.Screens) || latest.EnabledFeeds()!=selected || latest.Folder!=p.Folder ||
+       Blocked(latest,hash) || SavedSource(latest,c.Web))
       throw new IOException("桌面或图源已改变，本次保留你的选择");
     string path=Archive(bytes,c.Title,key,c.Title,c.Web==null?null:c.Web.author,c.Web==null?null:c.Web.license,reason);
     f=Analyze(hash,path,c.Title);
