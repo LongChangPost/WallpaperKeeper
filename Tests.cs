@@ -152,6 +152,30 @@ public partial class Keeper {
               h.Select(e => e.Hash).Distinct().Count() == h.Count &&
               h.All(e => FileHash(Path.Combine(recent, e.Name)) == e.Hash) && FileHash(favorite) == id,
               "archive keeps all 33 distinct originals and preserves favorites");
+        // Browse in the panel without letting it take over the desktop.
+        var original=Background.Display;
+        var local=Sample(Data("preview"),41,Color.SkyBlue);
+        var sampleId=FileHash(local);
+        Command("folder",Path.GetDirectoryName(local));
+        Command("preview","");
+        var current=PanelState();
+        Check(current.IsPreview && current.Path==local && Background.Display==original &&
+              History().Count==h.Count, "previews do not apply or archive the picture");
+        Command("like",local);
+        Check(PanelState().Liked && Load().Votes[sampleId].Weight==1 && Background.Display==original,
+              "liking a preview records the preview only");
+        Command("dislike",local);
+        Check(!Load().Votes.ContainsKey(sampleId) && Blocked(Load(),sampleId) && PanelState().Disliked &&
+              Directory.GetFiles(root).Any(x=>FileHash(x)==sampleId), "dislike hides a file and preserves its favorite");
+        Command("undo",local);
+        Check(!Blocked(Load(),sampleId),"undo clears the rejection");
+        Command("back","");
+        Check(!PanelState().IsPreview && Background.Display==original, "returning from preview keeps desktop");
+        Command("preview",local);
+        Command("apply",local);
+        Check(!PanelState().IsPreview && FileHash(Background.Display)==sampleId &&
+              History().Count==h.Count+1 && Load().Votes[sampleId].Weight>0,
+              "only explicit apply changes the desktop and archives a manual selection");
         Check(Sources.Calls == 0, "no network requests");
     }
 }

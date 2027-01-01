@@ -31,6 +31,7 @@ if(Test-Path -LiteralPath $marker){
  Start-Sleep -Milliseconds 900
 }
 Copy-Item -LiteralPath "$PSScriptRoot\bin\Keeper.exe","$PSScriptRoot\bin\Vision.dll" -Destination $homeDir -Force
+Copy-Item -LiteralPath "$PSScriptRoot\bin\Shijing.ico" -Destination "$homeDir\Shijing-Pixel.ico" -Force
 Set-Content -LiteralPath $marker -Value $task -Encoding UTF8
 if($Online){Invoke-KeeperSetup 'init --online'}else{Invoke-KeeperSetup 'init'}
 function New-KeeperLink([string]$Path,[string]$Mode,[string]$Description,[int]$Icon){
@@ -40,7 +41,7 @@ function New-KeeperLink([string]$Path,[string]$Mode,[string]$Description,[int]$I
  $link.Arguments=$Mode
  $link.WorkingDirectory=$homeDir
  $link.Description=$Description
- $link.IconLocation="$env:windir\system32\imageres.dll,$Icon"
+ $link.IconLocation="$homeDir\Shijing-Pixel.ico,0"
  if($Path -eq $hotkey){$link.Hotkey='CTRL+ALT+W'}
  $link.Save()
 }

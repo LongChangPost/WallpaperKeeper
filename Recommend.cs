@@ -5,6 +5,72 @@ using System.Threading;
 using System.Collections.Generic;
 
 public partial class Keeper {
+ // UI-only state. A downloaded original stays private until the user applies or saves it.
+ class Selection {
+  public string Path,Id,Title,Reason;
+  public Photo Web;
+ }
+ static Selection pending;
+ static readonly List<string> browsed=new List<string>();
+ static int browseBudget;
+ static bool cleanupRegistered;
+ static void ForgetSelection(){
+  var old=pending;pending=null;
+  if(old!=null && old.Web!=null)try{
+   if(File.Exists(old.Path) && FileHash(old.Path)==old.Id)File.Delete(old.Path);
+  }catch(IOException e){Log(e.Message);}catch(UnauthorizedAccessException e){Log(e.Message);}
+ }
+ static void SelectCandidate(Candidate c,byte[] bytes,string hash,string reason){
+  string path=c.File;
+  if(c.Web!=null){
+   if(!cleanupRegistered){
+    AppDomain.CurrentDomain.ProcessExit+=delegate{ForgetSelection();};
+    cleanupRegistered=true;
+   }
+   path=Data("preview-"+Guid.NewGuid().ToString("N")+".jpg");
+   Write(path,bytes,false);
+  }
+  try{Analyze(hash,path,c.Title);}
+  catch{if(c.Web!=null)File.Delete(path);throw;}
+  ForgetSelection();
+  pending=new Selection{Path=path,Id=hash,Title=c.Title,Web=c.Web,Reason=reason};
+  string key=c.Web==null?hash:c.Web.source;
+  browsed.Remove(key);browsed.Insert(0,key);
+  if(browsed.Count>60)browsed.RemoveAt(60);
+ }
+ static void Browse(string path){
+  if(String.IsNullOrWhiteSpace(path)){Recommend(false,false,true);return;}
+  var file=new FileInfo(path);
+  if(!file.Exists || file.Length>50000000 || file.FullName.StartsWith(@"\\"))
+   throw new IOException("请选择 50 MB 以内的本地图片");
+  byte[] bytes=File.ReadAllBytes(file.FullName);
+  ImageType(bytes,false);
+  SelectCandidate(new Candidate{Title=ShortName(path),File=file.FullName},bytes,Hash(bytes),"本地预览");
+ }
+ static void ApplySelection(string path){
+  var selected=pending;
+  if(selected==null || !String.Equals(path,selected.Path,StringComparison.OrdinalIgnoreCase))
+   throw new IOException("请先预览要设置的图片");
+  byte[] b=File.ReadAllBytes(path);
+  string id=Hash(b);
+  if(id!=selected.Id)throw new IOException("图片已更改，请重新选择");
+  var web=selected.Web;
+  Locked(delegate{
+   var p=Load();
+   var key=web==null?"local:"+id:web.source;
+   string target=Archive(b,selected.Title,key,selected.Title,web==null?null:web.author,web==null?null:web.license,"手动设置");
+   var f=Analyze(id,target,selected.Title);
+   Switch(target);
+   p.Screens=new List<string>{id};p.Shown(id);
+   p.LastPick=id;p.Reason="手动设置";
+   p.Hidden.Remove(id);
+   Vote old;
+   if(!p.Votes.TryGetValue(id,out old) || old.Weight<.8)
+    p.Votes[id]=new Vote{Weight=.8,When=DateTime.UtcNow.Ticks};
+   Commit(p);Record(id,"apply",f);return true;
+  });
+  ForgetSelection();
+ }
  static IEnumerable<Candidate> Local(Preferences p){
   if(String.IsNullOrEmpty(p.Folder)||!Directory.Exists(p.Folder))yield break;
   var rng=new Random();
@@ -23,7 +89,7 @@ public partial class Keeper {
  }
  static bool Blocked(Preferences p,string id){
   Vote v;
-  return p.Screens.Contains(id)||(p.Votes.TryGetValue(id,out v)&&v.Weight<0);
+  return p.Screens.Contains(id)||p.Hidden.ContainsKey(id)||(p.Votes.TryGetValue(id,out v)&&v.Weight<0);
  }
  static Candidate Preview(Photo web){
   var b=Sources.Download(web,true);string id=Hash(b);
@@ -86,12 +152,14 @@ public partial class Keeper {
    Write(Data("reserve.jpg"),b,true);SaveData("reserve.json",new Spare{Source=c.Web,Hash=Hash(b)});
   }catch(Exception ex){Log(ex.Message);}
  }
- static void Pick(bool daily,bool prepare){
+ static void Pick(bool daily,bool prepare,bool browse){
   Observe();
   var p=Locked(Load);
   if(daily && p.LastDay==Today()){Log("今天已更新");return;}
   var history=Locked(History);
   var used=new HashSet<string>(history.Select(x=>x.Key));
+  used.UnionWith(p.Hidden.Values);
+  if(browse)used.UnionWith(browsed);
   var ids=new HashSet<string>(history.Select(x=>x.Hash));
   var options=Local(p).ToList();
   if(p.Online){
@@ -107,12 +175,17 @@ public partial class Keeper {
    Log("已准备候选图 "+options.Count);return;
   }
   var ranker=Profile(p);
-  bool explore=p.Explore();
+  bool explore=browse?browseBudget+p.Fresh>=100:p.Explore();
+  if(browse)ranker.recent.AddRange(browsed.Where(x=>x.Length==64).Take(4).Select(Cached).Where(f=>f!=null));
   var random=new Random();
   foreach(var c in options){
    c.Score=ranker.Score(c.F,explore)+random.NextDouble()*.015;
    if(c.Web==null && ids.Contains(c.Id))c.Score-=.12;
    if(p.Recent.Contains(c.Id))c.Score-=.6;
+   if(browse && c.Web==null){
+    int n=browsed.IndexOf(c.Id);
+    if(n>=0)c.Score-=5+(60-n)*2;
+   }
   }
   var ordered=options.OrderByDescending(x=>x.Score).ToList();
   if(p.Online && File.Exists(Data("reserve.json"))){
@@ -126,10 +199,15 @@ public partial class Keeper {
    try{
     if(c.Web!=null && ++requests>4)continue;
     bytes=Full(c);hash=Hash(bytes);
-    if(Blocked(p,hash) || (c.Web!=null && ids.Contains(hash)))continue;
+    if(Blocked(p,hash) || (c.Web!=null && ids.Contains(hash)) || (browse && pending!=null && pending.Id==hash))continue;
     ImageType(bytes,c.Web!=null);
    }catch(Exception ex){Log(ex.Message);continue;}
    var reason=explore?"探索新风格":(p.Votes.Count==0?"初次探索 · 还在了解你的偏好":"参考近期偏好");
+   if(browse){
+    SelectCandidate(c,bytes,hash,reason);
+    browseBudget=(browseBudget+p.Fresh)%100;
+    return;
+   }
    string key=c.Web==null?"local:"+hash:c.Web.source;
    Observe();
    Locked(delegate{
@@ -150,10 +228,10 @@ public partial class Keeper {
   }
   throw new IOException("暂时没有可用的新图，已保留当前桌面。请检查图源或本地图库。");
  }
- static void Recommend(bool daily,bool prepare=false){
+ static void Recommend(bool daily,bool prepare=false,bool browse=false){
   using(var gate=new Mutex(false,"WallpaperKeeper.Pick.v3")){
    try{if(!gate.WaitOne(0))throw new IOException("已在挑选壁纸，请稍后再试");}catch(AbandonedMutexException){}
-   try{Pick(daily,prepare);}finally{gate.ReleaseMutex();}
+   try{Pick(daily,prepare,browse);}finally{gate.ReleaseMutex();}
   }
  }
 }

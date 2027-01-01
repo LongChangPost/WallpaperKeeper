@@ -49,12 +49,13 @@ public partial class Keeper {
   }
  }
  [STAThread] public static int Main(string[] args){
+  Shell.Initialize();
   Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
   string mode=args.Length>0?args[0]:"favorite";
   try{
    Directory.CreateDirectory(recent);
    switch(mode){
-    case "panel": Application.Run(new TastePanel(PanelState,Command));break;
+    case "panel": Shell.RunPanel(delegate{return new TastePanel(PanelState,Command);});break;
     case "watch": Watch();break;
     case "stop":
      EventWaitHandle stop;
@@ -83,7 +84,7 @@ public partial class Keeper {
    return 0;
   }catch(Exception ex){
    Log(ex.ToString());
-   if(mode=="panel" || mode=="favorite" || File.Exists(mode))Notify("本次未完成\n"+ex.Message,false);
+   if(mode=="panel" || mode=="favorite" || File.Exists(mode))Notify(ex.Message,false);
    return 1;
   }
  }

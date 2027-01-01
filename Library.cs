@@ -101,10 +101,13 @@ public partial class Keeper {
  static string React(string file,string signal){
   return Locked(delegate{
    string id=FileHash(file);
+   if(pending!=null && file==pending.Path && id!=pending.Id)throw new IOException("图片已更改，请重新选择");
    var f=Analyze(id,file,ShortName(file));
    var p=Load();
    string msg=signal=="like"?Favorite(file):"已更新偏好";
    p.Record(id,signal=="like"?1:signal=="less"?-1:0);
+   if(signal=="dislike" || signal=="less")
+    p.Hidden[id]=pending!=null && pending.Id==id && pending.Web!=null?pending.Web.source:"local:"+id;
    Commit(p);Record(id,signal,f);return msg;
   });
  }
@@ -122,23 +125,34 @@ public partial class Keeper {
   Observe();
   return Locked(delegate{
    var p=Load();
-   string path=Current()[0],id=FileHash(path);
-   var f=Analyze(id,path,ShortName(path));
+   if(pending!=null && (!File.Exists(pending.Path) || FileHash(pending.Path)!=pending.Id))ForgetSelection();
+   string path=pending==null?Current()[0]:pending.Path,id=FileHash(path);
+   string title=pending==null?ShortName(path):pending.Title;
+   var f=Analyze(id,path,title);
    var ranks=Profile(p);
    string summary=String.Join(" · ",ranks.examples.Where(x=>x.Value>0)
      .SelectMany(x=>x.Key.Tags.Select(t=>new {Tag=t,Weight=x.Value})).GroupBy(t=>t.Tag)
      .OrderByDescending(g=>g.Sum(t=>t.Weight)).Select(g=>g.Key).Take(6));
    Vote vote;
-   string note=p.Votes.TryGetValue(id,out vote)?(vote.Weight<0?"已标记少推荐":vote.Weight==1?"已喜欢":"外部切换 · 轻微偏好，可撤销"):
-    (p.LastPick==id?p.Reason:"当前壁纸 · 尚未标记");
+   bool rated=p.Votes.TryGetValue(id,out vote);
+   string note=rated?(vote.Weight<0?"已标记少推荐":vote.Weight==1?"已喜欢":vote.Weight>=.8?"手动设置":"外部切换 · 轻微偏好，可撤销"):
+    p.Hidden.ContainsKey(id)?"已标记不喜欢":pending!=null?pending.Reason:(p.LastPick==id?p.Reason:"当前壁纸 · 尚未标记");
    var item=History().LastOrDefault(x=>x.Hash==id);
-   if(item!=null && !String.IsNullOrEmpty(item.License))note+="  ·  "+item.License+"  "+item.Author;
-   return new PanelModel{Path=path,Title=ShortName(path),Tags=String.Join(" · ",f.Tags),Fresh=p.Fresh,
+   string detail=path;
+   if(pending!=null && pending.Web!=null)
+    detail=pending.Web.license+"  "+pending.Web.author+Environment.NewLine+pending.Web.source;
+   else if(item!=null && !String.IsNullOrEmpty(item.License))
+    detail=item.License+"  "+item.Author+Environment.NewLine+item.Key;
+   return new PanelModel{Path=path,Title=title,Tags=String.Join(" · ",f.Tags),Fresh=p.Fresh,
+    Detail=detail,IsPreview=pending!=null,Liked=rated && vote.Weight>=1,Disliked=p.Hidden.ContainsKey(id),
     Online=p.Online,Folder=p.Folder,Summary=summary,Reason=note,Likes=p.Votes.Count(v=>v.Value.Weight>0)};
   });
  }
  static void Command(string action,string arg){
-  if(action=="like" || action=="less" || action=="undo"){React(arg,action);return;}
+  if(action=="like" || action=="less" || action=="undo" || action=="dislike"){React(arg,action);return;}
+  if(action=="preview"){Browse(arg);return;}
+  if(action=="back"){ForgetSelection();return;}
+  if(action=="apply"){ApplySelection(arg);return;}
   if(action=="next"){Recommend(false);return;}
   if(action=="open"){Directory.CreateDirectory(recent);Process.Start("explorer.exe","\""+recent+"\"");return;}
   Locked(delegate{

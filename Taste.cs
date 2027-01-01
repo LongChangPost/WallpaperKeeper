@@ -73,8 +73,12 @@ public class Preferences {
  public string Folder="", LastDay="",Reason="",LastPick="";
  public List<string> Screens=new List<string>(), Recent=new List<string>();
  public Dictionary<string,Vote> Votes=new Dictionary<string,Vote>();
+ // Rejections hide this exact image. Only "less" also contributes a negative style vote.
+ public Dictionary<string,string> Hidden=new Dictionary<string,string>();
  public void Record(string id,double amount){
   Vote prior;
+  if(amount==1 || amount==0)Hidden.Remove(id);
+  if(amount>0 && amount<1 && Hidden.ContainsKey(id))return;
   if(amount==0){Votes.Remove(id);return;}
   if(amount>0 && amount<1 && Votes.TryGetValue(id,out prior)){
    if(prior.Weight<0 || prior.Weight>=1)return;

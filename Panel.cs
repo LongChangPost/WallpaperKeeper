@@ -2,294 +2,288 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
 public class PanelModel {
-    public string Path, Title, Tags, Summary, Folder, Reason;
-    public int Fresh = 30, Likes;
-    public bool Online;
+ public string Path,Title,Tags,Summary,Folder,Reason,Detail;
+ public int Fresh=30,Likes;
+ public bool Online,IsPreview,Liked,Disliked;
 }
 
-public class TastePanel : Form {
-    static readonly Color Ink = Color.FromArgb(29,47,43), Green = Color.FromArgb(16,104,81),
-        Soft = Color.FromArgb(233,242,236), Muted = Color.FromArgb(84,103,97),
-        Line = Color.FromArgb(215,226,219), White = Color.White;
-    readonly Func<PanelModel> read;
-    readonly Action<string,string> run;
-    readonly float scale;
-    readonly Panel page = new Panel();
-    readonly ToolTip tip = new ToolTip();
-    readonly System.Windows.Forms.Timer defer = new System.Windows.Forms.Timer { Interval = 550 };
-    readonly Preview preview = new Preview();
-    readonly CheckBox online = new CheckBox();
-    readonly TrackBar fresh = new TrackBar();
-    Label title, tags, summary, reason, count, rate, folder, status;
-    Button pick, less, undo, next, clear;
-    PanelModel model;
-    bool busy, updating, started, browsing;
-    DateTime lastLoad;
+public class TastePanel:Form {
+ readonly Func<PanelModel> read;
+ readonly Action<string,string> run;
+ readonly ToolTip tip=new ToolTip{AutoPopDelay=13000,InitialDelay=480,ReshowDelay=150};
+ readonly System.Windows.Forms.Timer defer=new System.Windows.Forms.Timer{Interval=430};
+ readonly ContextMenuStrip feedbackMenu=new ContextMenuStrip();
+ readonly Dictionary<string,Hot> actions=new Dictionary<string,Hot>();
+ readonly string settings=System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"appearance.txt");
+ readonly string shortcut="Ctrl + Alt + W    收藏当前桌面壁纸";
+ PanelModel m;
+ bool dark,focus,busy,browsing,started,hasPending;
+ string note="";
+ int fresh=30;
+ DateTime loaded;
+ float ratio;
+ Bitmap frame,photo;
+ string loadedPhoto;
+ const int W=1068,H=653;
+ int D(int n){return (int)Math.Round(ratio*n);}
+ public TastePanel(Func<PanelModel> load,Action<string,string> command){
+  read=load;run=command;
+  try{
+   if(File.Exists(settings)){
+    dark=Shell.IsDark();
+    focus=File.ReadAllLines(settings).Skip(1).FirstOrDefault()=="focus";
+   }
+  }catch(IOException){}
+  Text="拾景 · Wallpaper Keeper";
+  DoubleBuffered=true;AutoScaleMode=AutoScaleMode.None;
+  StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.FixedSingle;
+  MaximizeBox=false;AllowDrop=true;KeyPreview=true;
+  SetSize(Shell.Dpi(null),Screen.FromPoint(Cursor.Position).WorkingArea);
+  Shell.DarkTitle(this,dark);
+  DpiChanged+=delegate(object sender,DpiChangedEventArgs e){
+   BeginInvoke((Action)delegate{if(!IsDisposed){SetSize(e.DeviceDpiNew,Screen.FromControl(this).WorkingArea);LayoutActions();Render();}});
+  };
+  defer.Tick+=delegate{if(actions["slider"].Capture)return;defer.Stop();if(!busy && hasPending)Submit("fresh","");};
+  feedbackMenu.Items.Add("撤销这张壁纸的偏好",null,delegate{if(!busy&&m!=null)Submit("undo",m.Path);});
+  Add("back","返回当前桌面","离开预览，查看当前桌面",delegate{Submit("back","");});
+  Add("file","打开图片","选择本地图片预览，也可以直接拖入窗口",ChooseFile);
+  Add("theme","切换深浅色","切换浅色或深色",delegate{dark=!dark;Appearance();});
+  Add("focus","切换大图","切换大图与偏好面板",delegate{focus=!focus;Appearance();});
+  Add("open","全部壁纸","打开自动保存的壁纸文件夹",delegate{run("open","");});
+  Add("like","喜欢","加入收藏。右键可撤销偏好",delegate{Submit("like",m.Path);});
+  Add("less","少推荐","减少相似画面，自动预览下一张",delegate{Submit("less",m.Path);});
+  Add("dislike","不喜欢","撤销这张图的偏好并跳过它，保留收藏文件",delegate{Submit("dislike",m.Path);});
+  Add("preview","换一张","预览其他推荐，保持桌面不变",delegate{Submit("preview","");});
+  Add("apply","设为壁纸","将预览图设为桌面壁纸",delegate{Submit("apply",m.Path);});
+  Add("slider","新鲜感","拖动或使用左右方向键调节",delegate{});
+  Add("online","在线图源","使用标有 CC0 许可的 Wikimedia Commons 图片",delegate{
+   if(m.Online && String.IsNullOrEmpty(m.Folder)){Message("请先选择本地图库，再关闭在线图源。");return;}
+   Submit("online",m.Online?"false":"true");
+  });
+  Add("folder","选择本地图库","选择本地图片文件夹",ChooseFolder);
+  Add("clear","移除本地图库","保留原文件，停止从此目录选图",delegate{
+   if(!m.Online){Message("请先开启在线图源，再移除本地图库。");return;}
+   Submit("folder","");
+  });
+  actions["like"].ContextMenuStrip=feedbackMenu;
+  actions["dislike"].ContextMenuStrip=feedbackMenu;
+  LayoutActions();Render();
+  Shown+=delegate{started=true;Submit("","");};
+  Activated+=delegate{
+   if(started&&!busy&&!browsing&&!hasPending && DateTime.UtcNow-loaded>TimeSpan.FromSeconds(2))Submit("","");
+  };
+  DragEnter+=delegate(object sender,DragEventArgs e){
+   if(!busy && e.Data.GetDataPresent(DataFormats.FileDrop))e.Effect=DragDropEffects.Copy;
+  };
+  DragDrop+=delegate(object sender,DragEventArgs e){
+   var files=e.Data.GetData(DataFormats.FileDrop) as string[];
+   if(!busy && files!=null && files.Length>0 && File.Exists(files[0]))Submit("preview",files[0]);
+  };
+  KeyDown+=delegate(object sender,KeyEventArgs e){
+   if(busy)return;
+   if(e.KeyCode==Keys.Escape){
+    if(focus){focus=false;Appearance();}
+    else if(m!=null&&m.IsPreview)Submit("back","");
+   }
+   if(e.Control && e.KeyCode==Keys.O){e.SuppressKeyPress=true;ChooseFile();}
+  };
+  FormClosing+=delegate(object sender,FormClosingEventArgs e){
+   if(e.CloseReason!=CloseReason.UserClosing)return;
+   if(busy){e.Cancel=true;Message("正在处理，请稍后关闭。");return;}
+   if(hasPending)try{run("fresh",fresh.ToString());}catch(Exception ex){e.Cancel=true;Message(ex.Message);}
+  };
+ }
+ void SetSize(int dpi,Rectangle work){
+  ratio=Math.Min(dpi/96f,Math.Min((work.Width-38)/(float)W,(work.Height-82)/(float)H));
+  ratio=Math.Max(.5f,ratio);
+  ClientSize=new Size(D(W),D(H));
+ }
+ void Appearance(){
+  try{File.WriteAllLines(settings,new[]{dark?"dark":"light",focus?"focus":"normal"});}
+  catch(Exception ex){note=ex.Message;}
+  Shell.DarkTitle(this,dark);LayoutActions();Render();
+ }
+ void Add(string id,string name,string hint,Action action){
+  var h=new Hot(this,id){AccessibleName=name,Cursor=Cursors.Hand,TabStop=true};
+  h.Click+=delegate{if(!busy)try{action();}catch(Exception e){Message(e.Message);}};
+  actions.Add(id,h);Controls.Add(h);tip.SetToolTip(h,hint);
+ }
+ void Place(string name,int x,int y,int w,int h,bool visible=true,bool enabled=true){
+  var hot=actions[name];hot.SetBounds(D(x),D(y),D(w),D(h));
+  hot.Visible=visible;hot.Enabled=enabled;
+ }
+ void LayoutActions(){
+  SuspendLayout();
+  bool available=m!=null,canPreview=available && (m.Online || !String.IsNullOrEmpty(m.Folder));
+  bool local=available&&!String.IsNullOrEmpty(m.Folder),pending=available&&m.IsPreview;
+  Place("back",291,15,138,42,pending);
+  Place("file",633,15,118,42);Place("theme",797,14,44,44);
+  Place("focus",849,14,44,44);Place("open",909,16,129,40);
+  if(focus){
+   Place("like",454,544,99,46,true,available);Place("less",562,544,99,46,true,available);
+   Place("dislike",670,544,99,46,true,available);Place("preview",778,544,99,46,true,canPreview);
+   Place("apply",886,544,129,46,true,pending);
+  }else{
+   Place("like",30,565,105,46,true,available);Place("less",145,565,105,46,true,available);
+   Place("dislike",260,565,105,46,true,available);Place("preview",439,565,112,46,true,canPreview);
+   Place("apply",561,565,145,46,true,pending);
+  }
+  Place("slider",752,284,272,38,!focus,available);Place("online",757,452,260,50,!focus,available);
+  Place("folder",757,517,local?223:260,45,!focus,available);Place("clear",981,517,36,45,!focus&&local);
+  if(local)tip.SetToolTip(actions["folder"],m.Folder);
+  ResumeLayout(false);
+ }
+ void ChooseFile(){
+  using(var file=new OpenFileDialog{Title="打开要预览的图片",Filter="壁纸图片|*.jpg;*.jpeg;*.bmp;*.png"}){
+   browsing=true;
+   try{if(file.ShowDialog(this)==DialogResult.OK)Submit("preview",file.FileName);}
+   finally{browsing=false;}
+  }
+ }
+ void ChooseFolder(){
+  using(var dialog=new FolderBrowserDialog{Description="选择本地图库",ShowNewFolderButton=false}){
+   if(m!=null && Directory.Exists(m.Folder))dialog.SelectedPath=m.Folder;
+   browsing=true;
+   try{if(dialog.ShowDialog(this)==DialogResult.OK)Submit("folder",dialog.SelectedPath);}
+   finally{browsing=false;}
+  }
+ }
+ void SetFresh(int n){
+  if(busy)return;
+  fresh=Math.Min(60,Math.Max(10,n));hasPending=true;
+  defer.Stop();defer.Start();Render();
+ }
+ void Message(string text){note=text;Render();}
 
-    int D(int units){return (int)Math.Round(scale * units);}
-    void Place(Control c,int x,int y,int w,int h){
-        c.SetBounds(D(x),D(y),D(w),D(h));
-        page.Controls.Add(c);
+ static Task<PanelModel> Worker(Func<PanelModel> work){
+  var t=new TaskCompletionSource<PanelModel>();
+  var th=new Thread(delegate(){try{t.SetResult(work());}catch(Exception e){t.SetException(e);}});
+  th.IsBackground=true;th.SetApartmentState(ApartmentState.STA);th.Start();return t.Task;
+ }
+ async void Submit(string action,string arg){
+  if(busy || IsDisposed)return;
+  busy=true;defer.Stop();
+  bool rate=hasPending;int level=fresh;
+  string feedback="";
+  bool advance=action=="less"||action=="dislike";
+  Message(advance||action=="preview"?"正在挑选下一张…":action=="apply"?"正在设置壁纸…":"正在读取…");
+  try{
+   var data=await Worker(delegate{
+    if(rate)run("fresh",level.ToString());
+    if(action!=""&&action!="fresh")run(action,arg);
+    if(advance){
+     feedback=action=="less"?"已减少相似推荐":"已跳过这张图";
+     try{run("preview","");feedback+="，正在预览下一张。";}
+     catch(Exception){feedback+="。暂时没有其他可用图片，可以打开本地图片。";}
     }
-    Font Face(int pixels,bool bold){
-        return new Font("Microsoft YaHei UI",pixels*scale,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);
-    }
-    Label TextBoxAt(string text,int x,int y,int w,int h,int size,Color c,bool bold=false,bool top=false){
-        var t=new Label{Text=text,AutoSize=false,AutoEllipsis=true,UseMnemonic=false,ForeColor=c,BackColor=Color.Transparent,
-            TextAlign=top?ContentAlignment.TopLeft:ContentAlignment.MiddleLeft,Font=Face(size,bold)};
-        Place(t,x,y,w,h);return t;
-    }
-    Button ActionAt(string text,int x,int y,int w,int h,Color bg,Color fg,Action act){
-        var b=new Pill{Text=text,Font=Face(14,true),BackColor=bg,ForeColor=fg,Cursor=Cursors.Hand,
-            FlatStyle=FlatStyle.Flat,UseVisualStyleBackColor=false};
-        b.Click+=delegate{act();};
-        Place(b,x,y,w,h);return b;
-    }
-
-    public TastePanel(Func<PanelModel> load, Action<string,string> command){
-        read=load;run=command;
-        using(var g=Graphics.FromHwnd(IntPtr.Zero))scale=Math.Max(1f,g.DpiX/96f);
-        SuspendLayout();
-        Text="拾景 · Wallpaper Keeper";
-        AutoScaleMode=AutoScaleMode.None;
-        BackColor=White;
-        Font=Face(14,false);
-        StartPosition=FormStartPosition.CenterScreen;
-        FormBorderStyle=FormBorderStyle.FixedSingle;
-        MaximizeBox=false;
-        AutoScroll=true;
-        var screen=Screen.FromPoint(Cursor.Position).WorkingArea;
-        ClientSize=new Size(Math.Min(screen.Width-D(32),D(988)),Math.Min(screen.Height-D(62),D(634)));
-        page.Size=new Size(D(988),D(634));page.BackColor=White;
-        page.Paint+=DrawPage;
-        Controls.Add(page);
-        TextBoxAt("拾景",74,15,64,43,24,Ink,true);
-        TextBoxAt("Wallpaper Keeper",138,19,228,40,15,Muted);
-        ActionAt("打开全部壁纸",813,19,143,36,Soft,Green,delegate{Submit("open","");});
-
-        Place(preview,32,78,592,333);
-        title=TextBoxAt("正在读取桌面…",31,424,593,34,20,Ink,true);
-        tags=TextBoxAt("",32,465,592,25,14,Green);
-        reason=TextBoxAt("",32,496,592,23,13,Muted);
-        pick=ActionAt("喜欢",32,536,102,44,Soft,Green,delegate{Submit("like",model.Path);});
-        less=ActionAt("少推荐",144,536,102,44,White,Ink,delegate{Submit("less",model.Path);});
-        undo=ActionAt("撤销偏好",256,536,109,44,White,Muted,delegate{Submit("undo",model.Path);});
-        next=ActionAt("换一张推荐",468,536,156,44,Green,White,delegate{Submit("next","");});
-        tip.SetToolTip(undo,"撤销对当前壁纸的反馈");
-        tip.SetToolTip(less,"今后减少相似壁纸的推荐");
-
-        TextBoxAt("我的偏好",675,96,122,31,18,Ink,true);
-        count=TextBoxAt("",795,96,138,31,13,Green,true);
-        count.TextAlign=ContentAlignment.MiddleRight;
-        summary=TextBoxAt("",676,137,256,66,14,Muted,false,true);
-        TextBoxAt("新鲜感",675,228,124,29,16,Ink,true);
-        rate=TextBoxAt("",802,228,130,29,17,Green,true);
-        rate.TextAlign=ContentAlignment.MiddleRight;
-        fresh.AutoSize=false;fresh.Minimum=10;fresh.Maximum=60;fresh.SmallChange=5;fresh.LargeChange=10;fresh.Value=30;
-        fresh.TickStyle=TickStyle.None;fresh.AccessibleName="新鲜感百分比";fresh.BackColor=Color.FromArgb(246,249,246);
-        Place(fresh,668,267,271,29);
-        fresh.ValueChanged+=delegate{
-            rate.Text=fresh.Value+"%";
-            if(updating||busy)return;
-            defer.Stop();defer.Start();
-        };
-        defer.Tick+=delegate{defer.Stop();Submit("fresh",fresh.Value.ToString());};
-        TextBoxAt("偏向熟悉",675,295,114,21,12,Muted);
-        var explore=TextBoxAt("多尝试新风格",791,295,141,21,12,Muted);
-        explore.TextAlign=ContentAlignment.MiddleRight;
-        TextBoxAt("比例越高，越常尝试新题材和色调。",675,324,257,46,13,Muted,false,true);
-
-        TextBoxAt("壁纸来源",675,386,200,31,16,Ink,true);
-        online.Text="Wikimedia Commons · CC0";online.ForeColor=Ink;online.BackColor=Color.Transparent;
-        online.Cursor=Cursors.Hand;online.UseVisualStyleBackColor=false;
-        Place(online,679,421,250,31);
-        online.CheckedChanged+=delegate{
-            if(updating||busy)return;
-            if(!online.Checked && String.IsNullOrWhiteSpace(model.Folder)){
-                updating=true;online.Checked=true;updating=false;
-                Message("请先选择一个本地图库，再关闭在线图源。",true);return;
-            }
-            Submit("online",online.Checked?"true":"false");
-        };
-        folder=TextBoxAt("",675,464,257,28,13,Muted);
-        ActionAt("选择本地图库",677,505,151,38,White,Ink,ChooseFolder);
-        clear=ActionAt("移除",842,505,88,38,White,Muted,delegate{
-            if(!online.Checked){Message("请先启用在线图源，再移除本地图库。",true);return;}
-            Submit("folder","");
-        });
-        tip.SetToolTip(clear,"停止从此目录选图，保留原文件");
-        TextBoxAt("图片和偏好记录保存在本机",675,551,257,22,12,Muted);
-        status=TextBoxAt("",32,593,920,28,13,Muted);
-        ResumeLayout(true);
-        Shown+=delegate{started=true;Submit("","");};
-        Activated+=delegate{
-            if(started && !browsing && !busy && !defer.Enabled && DateTime.UtcNow-lastLoad>TimeSpan.FromSeconds(2))Submit("","");
-        };
-        FormClosing+=delegate(object sender,FormClosingEventArgs e){
-            if(e.CloseReason==CloseReason.UserClosing && busy){e.Cancel=true;Message("正在处理，请稍后关闭。",false);return;}
-            if(e.CloseReason==CloseReason.UserClosing && defer.Enabled && !busy){
-                defer.Stop();
-                try{run("fresh",fresh.Value.ToString());}
-                catch(Exception error){e.Cancel=true;Message(error.Message,true);}
-            }
-        };
-    }
-
-    void ChooseFolder(){
-        using(var dialog=new FolderBrowserDialog{Description="选择用于推荐的本地壁纸文件夹",ShowNewFolderButton=false}){
-            if(model!=null && Directory.Exists(model.Folder))dialog.SelectedPath=model.Folder;
-            browsing=true;
-            try{if(dialog.ShowDialog(this)==DialogResult.OK)Submit("folder",dialog.SelectedPath);}
-            finally{browsing=false;}
-        }
-    }
-    void Message(string value,bool error){
-        status.Text=value;tip.SetToolTip(status,value);
-        status.ForeColor=error?Color.FromArgb(164,61,36):Green;
-    }
-    void ShowModel(PanelModel m){
-        if(m==null)throw new InvalidOperationException("暂时无法读取偏好记录。");
-        updating=true;
-        try{
-            model=m;
-            bool image=File.Exists(m.Path);
-            preview.LoadFile(m.Path);
-            pick.Enabled=less.Enabled=undo.Enabled=image;
-            title.Text=!String.IsNullOrWhiteSpace(m.Title)?m.Title:image?Path.GetFileNameWithoutExtension(m.Path):"尚未识别当前壁纸";
-            tags.Text=m.Tags??"";
-            reason.Text=m.Reason??"";
-            summary.Text=String.IsNullOrWhiteSpace(m.Summary)?"看到喜欢的壁纸时点一下「喜欢」，逐步完善你的偏好。":m.Summary;
-            count.Text="正向反馈  "+m.Likes+" 张";
-            fresh.Value=Math.Max(10,Math.Min(60,m.Fresh));rate.Text=fresh.Value+"%";
-            online.Checked=m.Online;
-            bool local=!String.IsNullOrWhiteSpace(m.Folder);
-            clear.Enabled=local;
-            next.Enabled=local||online.Checked;
-            folder.Text=local?m.Folder:"尚未选择本地图库";
-            foreach(var l in new[]{title,tags,reason,summary,folder})tip.SetToolTip(l,l.Text);
-        }finally{updating=false;}
-    }
-    static Task<PanelModel> InSta(Func<PanelModel> work){
-        var result=new TaskCompletionSource<PanelModel>();
-        var worker=new Thread(delegate(){
-            try{result.SetResult(work());}catch(Exception ex){result.SetException(ex);}
-        });
-        worker.IsBackground=true;worker.SetApartmentState(ApartmentState.STA);worker.Start();
-        return result.Task;
-    }
-    async void Submit(string action,string arg){
-        if(busy||IsDisposed)return;
-        busy=true;
-        var pending=defer.Enabled;
-        var percentage=fresh.Value.ToString();
-        defer.Stop();
-        page.Enabled=false;
-        Message(action=="next"?"正在挑选下一张壁纸…":action==""?"正在读取本机记录…":"正在处理…",false);
-        try{
-            var m=await InSta(delegate{
-                if(pending && action!="fresh")run("fresh",percentage);
-                if(action!="")run(action,arg);
-                return read();
-            });
-            if(IsDisposed)return;
-            ShowModel(m);
-            string note="按 Ctrl + Alt + W 收藏当前壁纸。外部换图会被视为可能喜欢，可点「撤销偏好」纠正。";
-            switch(action){
-                case "like":note="已记录喜欢。";break;
-                case "less":note="已记录，今后会减少相似推荐。";break;
-                case "undo":note="已撤销这张壁纸的偏好。";break;
-                case "next":note="已更新桌面。";break;
-                case "fresh":note="已保存新鲜感比例。";break;
-                case "online":case "folder":note="已更新壁纸来源。";break;
-            }
-            Message(note,false);
-        }catch(Exception ex){
-            if(IsDisposed)return;
-            if(model!=null)ShowModel(model);
-            Message(ex.Message,true);
-        }finally{
-            if(!IsDisposed){
-                lastLoad=DateTime.UtcNow;
-                busy=false;page.Enabled=true;
-                online.Enabled=fresh.Enabled=model!=null;
-                if(model==null)pick.Enabled=less.Enabled=undo.Enabled=clear.Enabled=next.Enabled=false;
-            }
-        }
-    }
-
-    protected override void Dispose(bool disposing){
-        if(disposing){defer.Dispose();tip.Dispose();}
-        base.Dispose(disposing);
-    }
-    static GraphicsPath Rounded(Rectangle box,int radius){
-        var p=new GraphicsPath();int d=radius*2;
-        p.AddArc(box.Left,box.Top,d,d,180,90);p.AddArc(box.Right-d,box.Top,d,d,270,90);
-        p.AddArc(box.Right-d,box.Bottom-d,d,d,0,90);p.AddArc(box.Left,box.Bottom-d,d,d,90,90);
-        p.CloseFigure();return p;
-    }
-    void DrawPage(object sender,PaintEventArgs e){
-        var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
-        using(var brush=new SolidBrush(Green))using(var p=Rounded(new Rectangle(D(32),D(21),D(33),D(33)),D(9))){
-            g.FillPath(brush,p);
-            g.FillEllipse(Brushes.White,D(50),D(27),D(7),D(7));
-            g.FillPolygon(Brushes.White,new[]{new Point(D(36),D(46)),new Point(D(44),D(33)),new Point(D(50),D(41)),new Point(D(54),D(37)),new Point(D(61),D(46))});
-        }
-        using(var p=Rounded(new Rectangle(D(652),D(78),D(304),D(502)),D(16)))
-        using(var bg=new SolidBrush(Color.FromArgb(246,249,246)))g.FillPath(bg,p);
-        using(var pen=new Pen(Line)){
-            g.DrawLine(pen,D(678),D(212),D(930),D(212));
-            g.DrawLine(pen,D(678),D(374),D(930),D(374));
-        }
-    }
-    sealed class Preview : Control {
-        Image photo;
-        public Preview(){DoubleBuffered=true;}
-        public void LoadFile(string path){
-            if(photo!=null){photo.Dispose();photo=null;}
-            try{
-                if(File.Exists(path)){
-                    using(var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
-                    using(var original=Image.FromStream(f)){
-                        var ratio=Math.Min((double)Width/original.Width,(double)Height/original.Height);
-                        photo=new Bitmap(original,Math.Max(1,(int)Math.Round(original.Width*ratio)),Math.Max(1,(int)Math.Round(original.Height*ratio)));
-                    }
-                }
-            }catch(Exception){photo=null;}
-            Invalidate();
-        }
-        protected override void OnPaint(PaintEventArgs e){
-            var g=e.Graphics;
-            using(var border=Rounded(ClientRectangle,Math.Max(6,Width/46))){
-                g.SetClip(border);
-                using(var bg=new SolidBrush(Soft))g.FillRectangle(bg,ClientRectangle);
-                if(photo!=null)g.DrawImageUnscaled(photo,(Width-photo.Width)/2,(Height-photo.Height)/2);
-                else TextRenderer.DrawText(g,"桌面预览",Font,ClientRectangle,Muted,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
-            }
-        }
-        protected override void Dispose(bool disposing){
-            if(disposing&&photo!=null)photo.Dispose();
-            base.Dispose(disposing);
-        }
-    }
-    sealed class Pill : Button {
-        bool over;
-        public Pill(){DoubleBuffered=true;}
-        protected override void OnMouseEnter(EventArgs e){over=true;Invalidate();base.OnMouseEnter(e);}
-        protected override void OnMouseLeave(EventArgs e){over=false;Invalidate();base.OnMouseLeave(e);}
-        protected override void OnPaint(PaintEventArgs e){
-            var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
-            g.Clear(Parent.BackColor);
-            var bg=Enabled?(over?(BackColor==Green?Color.FromArgb(13,80,62):Color.FromArgb(221,238,229)):BackColor):Soft;
-            using(var p=Rounded(new Rectangle(0,0,Width-1,Height-1),Height/4))
-            using(var brush=new SolidBrush(bg))using(var outline=new Pen(Focused?Green:BackColor==White?Line:bg)){
-                g.FillPath(brush,p);g.DrawPath(outline,p);
-            }
-            TextRenderer.DrawText(g,Text,Font,ClientRectangle,Enabled?ForeColor:Muted,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
-        }
-    }
+    return read();
+   });
+   if(IsDisposed)return;
+   hasPending=false;m=data;fresh=data.Fresh;
+   UpdateImage();
+   LayoutActions();
+   switch(action){
+    case "apply":note="已设为桌面壁纸。";break;
+    case "preview":note="正在预览，点击「设为壁纸」才会更换桌面。";break;
+    case "like":note="已收藏。右键点击「已喜欢」可撤销偏好。";break;
+    case "less":case "dislike":note=feedback;break;
+    case "undo":note="已撤销偏好，保留收藏文件。";break;
+    case "fresh":note="已保存新鲜感比例。";break;
+    default:note=m.IsPreview?"正在预览，桌面未改变。":shortcut;break;
+   }
+  }catch(Exception ex){note=ex.Message;}
+  finally{busy=false;loaded=DateTime.UtcNow;if(!IsDisposed)Render();}
+ }
+ void UpdateImage(){
+  tip.SetToolTip(this,(m.Title??"")+Environment.NewLine+(m.Detail??""));
+  var file=new FileInfo(m.Path);
+  string key=file.FullName+"|"+file.LastWriteTimeUtc.Ticks;
+  if(key==loadedPhoto)return;
+  using(var s=new FileStream(file.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+  using(var im=Image.FromStream(s)){
+   double z=Math.Min(1,Math.Max(2048.0/im.Width,1152.0/im.Height));
+   var next=new Bitmap(im,Math.Max(1,(int)(im.Width*z)),Math.Max(1,(int)(im.Height*z)));
+   if(photo!=null)photo.Dispose();photo=next;loadedPhoto=key;
+  }
+ }
+ void Render(){
+  if(ratio<=0||IsDisposed)return;
+  if(frame==null||frame.Size!=ClientSize){
+   if(frame!=null)frame.Dispose();frame=new Bitmap(Math.Max(1,ClientSize.Width),Math.Max(1,ClientSize.Height));
+  }
+  var data=m??new PanelModel{Title="正在读取桌面…"};
+  string name=Regex.Replace(data.Title??"",@"^\d{4}-\d\d-\d\d\s+","");
+  using(var g=Graphics.FromImage(frame)){
+   g.ScaleTransform(ratio,ratio);
+   var s=new Surface(g,dark);
+   string info=data.Reason??"";
+   if(data.Disliked && !info.Contains("少推荐"))info="已标记不喜欢，可右键撤销";
+   if(!String.IsNullOrEmpty(data.Detail) && data.Detail.StartsWith("CC0"))info+="    ·    "+data.Detail.Split('\r','\n')[0];
+   s.Draw(photo,name,data.Tags??"",data.Summary??"",data.Likes,fresh,!String.IsNullOrEmpty(data.Folder),
+      data.Online,data.Liked,data.Disliked,focus,note,data.IsPreview,info);
+   if(busy){
+    var x=focus?778:439;
+    s.Box(x,focus?544:565,focus?99:112,46,10,s.surface);
+    s.Text("处理中…",x,focus?544:565,focus?99:112,46,13,s.muted,false,1);
+   }
+  }
+  Invalidate(true);
+ }
+ protected override void OnPaint(PaintEventArgs e){
+  if(frame!=null)e.Graphics.DrawImageUnscaled(frame,0,0);
+ }
+ protected override void Dispose(bool disposing){
+  if(disposing){defer.Dispose();feedbackMenu.Dispose();tip.Dispose();if(frame!=null)frame.Dispose();if(photo!=null)photo.Dispose();}
+  base.Dispose(disposing);
+ }
+ sealed class Hot:Button {
+  readonly TastePanel panel;
+  readonly bool slider;
+  bool over,drag;
+  public Hot(TastePanel parent,string name){
+   panel=parent;slider=name=="slider";
+   DoubleBuffered=true;FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;
+   UseVisualStyleBackColor=false;
+   if(slider)AccessibleRole=AccessibleRole.Slider;
+  }
+  void UpdateAt(int x){
+   panel.SetFresh(10+(int)Math.Round(50*((Left+x)/panel.ratio-763)/249));
+  }
+  protected override void OnMouseDown(MouseEventArgs e){
+   base.OnMouseDown(e);
+   if(panel.busy||e.Button!=MouseButtons.Left)return;
+   if(slider){drag=true;Capture=true;UpdateAt(e.X);}
+  }
+  protected override void OnMouseMove(MouseEventArgs e){
+   base.OnMouseMove(e);if(drag&&slider&&e.Button==MouseButtons.Left)UpdateAt(e.X);
+  }
+  protected override void OnMouseUp(MouseEventArgs e){
+   if(slider&&drag){drag=false;Capture=false;UpdateAt(e.X);}
+   base.OnMouseUp(e);
+  }
+  protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);over=true;Invalidate();}
+  protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);over=false;Invalidate();}
+  protected override bool IsInputKey(Keys key){return slider&&(key==Keys.Left||key==Keys.Right)||base.IsInputKey(key);}
+  protected override void OnKeyDown(KeyEventArgs e){
+   if(slider&&(e.KeyCode==Keys.Left||e.KeyCode==Keys.Right)){panel.SetFresh(panel.fresh+(e.KeyCode==Keys.Left?-5:5));e.Handled=true;}
+   base.OnKeyDown(e);
+  }
+  protected override void OnPaint(PaintEventArgs e){
+   if(panel.frame==null)return;
+   var g=e.Graphics;g.DrawImageUnscaled(panel.frame,-Left,-Top);g.SmoothingMode=SmoothingMode.AntiAlias;
+   if(!Enabled||panel.busy)return;
+   using(var p=Art.Shape(1,1,Width-2,Height-2,Math.Max(3,panel.D(9)))){
+    if(over&&!slider)using(var b=new SolidBrush(Color.FromArgb(32,109,139,219)))g.FillPath(b,p);
+    if(Focused&&ShowFocusCues)using(var pen=new Pen(Art.C(0x6587FA),2))g.DrawPath(pen,p);
+   }
+  }
+ }
 }

@@ -86,12 +86,6 @@ public partial class Keeper {
  }
 
  static void Notify(string text,bool ok){
-  using(var form=new Form()){
-   form.Text="壁纸收藏";form.TopMost=true;form.StartPosition=FormStartPosition.CenterScreen;form.ClientSize=new Size(410,110);
-   form.Controls.Add(new Label{Text=text,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,Font=new Font("Microsoft YaHei UI",11)});
-   using(var timer=new System.Windows.Forms.Timer{Interval=ok?1700:6000}){
-    timer.Tick+=delegate{form.Close();};timer.Start();Application.Run(form);
-   }
-  }
+  Shell.Notify(text,ok);
  }
 }

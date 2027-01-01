@@ -8,7 +8,7 @@ $work = Join-Path $tempRoot $name
 try {
     $exe = Join-Path $work 'Tests.exe'
     # Tests.cs supplies the desktop, image service and vision model doubles.
-    $files = 'Storage.cs','Library.cs','Recommend.cs','Taste.cs','Panel.cs','Program.cs','Tests.cs' |
+    $files = 'Storage.cs','Library.cs','Recommend.cs','Taste.cs','Panel.cs','Program.cs','Shell.cs','Art.cs','Surface.cs','Tests.cs' |
         ForEach-Object { Join-Path $PSScriptRoot $_ }
     & $compiler /nologo /codepage:65001 /platform:x64 /target:exe /main:TestRunner /r:System.Web.Extensions.dll /out:"$exe" $files
     if ($LASTEXITCODE -ne 0) { throw 'Test build failed.' }
