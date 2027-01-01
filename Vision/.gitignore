@@ -1,0 +1,5 @@
+*.onnx
+*.dll
+*.exe
+*.download
+local-tests/

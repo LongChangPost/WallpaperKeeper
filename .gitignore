@@ -1,0 +1,12 @@
+*
+!/.gitignore
+!/*.cs
+!/*.ps1
+!/LICENSE
+!/README.md
+!/Vision/
+!/Vision/.gitignore
+!/Vision/README.md
+!/Vision/Build-Vision.ps1
+!/Vision/Get-VisionModel.ps1
+!/Vision/Vision.cs
